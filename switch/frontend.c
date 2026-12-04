@@ -181,9 +181,11 @@ static void cpu_bench(void) {
 
 static char trace_after[128];
 
-/* With frontend_trace = on, files the core reads through PhysFS are logged
- * when closed if over 256 KB were read: name, size read, reads and time
- * (-Wl,--wrap=PHYSFS_openRead,PHYSFS_readBytes,PHYSFS_close). */
+/* Files the core reads through PhysFS
+ * (-Wl,--wrap=PHYSFS_openRead,PHYSFS_readBytes,PHYSFS_close): the heartbeat
+ * lists the files most read since the previous one (opens, bytes, time in
+ * PhysFS, which includes the zip reader's work). With frontend_trace = on,
+ * each file is also logged when closed if over 256 KB were read. */
 typedef struct PHYSFS_File PHYSFS_File;
 PHYSFS_File *__real_PHYSFS_openRead(const char *name);
 int64_t __real_PHYSFS_readBytes(PHYSFS_File *f, void *buf, uint64_t n);
@@ -194,18 +196,68 @@ static struct fs_trace {
     PHYSFS_File *f;
     char name[160];
     uint64_t bytes, reads, ticks;
+    int stat;
 } fs_traces[FS_TRACE_SLOTS];
 static Mutex fs_trace_lock;
 
+#define FS_STATS 64
+static struct fs_stat {
+    char name[160];
+    uint64_t opens, bytes, ticks;
+} fs_stats[FS_STATS];
+static int num_fs_stats;
+
+/* The entry for name, under fs_trace_lock; the last one when the table is full. */
+static int fs_stat_of(const char *name) {
+    for (int i = 0; i < num_fs_stats; i++)
+        if (!strcmp(fs_stats[i].name, name)) return i;
+    if (num_fs_stats == FS_STATS) {
+        snprintf(fs_stats[FS_STATS - 1].name, sizeof fs_stats->name, "(other files)");
+        return FS_STATS - 1;
+    }
+    snprintf(fs_stats[num_fs_stats].name, sizeof fs_stats->name, "%s", name);
+    return num_fs_stats++;
+}
+
+/* Logs the files most read since the last call, and starts again. */
+static void fs_stats_report(void) {
+    mutexLock(&fs_trace_lock);
+    char line[1024];
+    int len = 0;
+    for (int k = 0; k < 5; k++) {
+        int best = -1;
+        for (int i = 0; i < num_fs_stats; i++)
+            if (fs_stats[i].opens && (best < 0 || fs_stats[i].bytes > fs_stats[best].bytes)) best = i;
+        if (best < 0) break;
+        struct fs_stat *st = &fs_stats[best];
+        int n = snprintf(line + len, sizeof line - len, "%s%s x%llu %llu KB %.0f ms", k ? "; " : "", st->name,
+                         (unsigned long long)st->opens, (unsigned long long)(st->bytes >> 10),
+                         armTicksToNs(st->ticks) / 1e6);
+        if (n < 0 || n >= (int)(sizeof line - len)) break;
+        len += n;
+        st->opens = 0;
+    }
+    /* Start again with only the files still open. */
+    num_fs_stats = 0;
+    for (int i = 0; i < FS_TRACE_SLOTS; i++)
+        if (fs_traces[i].f) fs_traces[i].stat = fs_stat_of(fs_traces[i].name);
+    for (int i = 0; i < num_fs_stats; i++) fs_stats[i].opens = fs_stats[i].bytes = fs_stats[i].ticks = 0;
+    mutexUnlock(&fs_trace_lock);
+    if (len) fe_log("files read: %s\n", line);
+}
+
 PHYSFS_File *__wrap_PHYSFS_openRead(const char *name) {
     PHYSFS_File *f = __real_PHYSFS_openRead(name);
-    if (trace_on && f) {
+    if (f) {
         mutexLock(&fs_trace_lock);
+        int st = fs_stat_of(name);
+        fs_stats[st].opens++;
         for (int i = 0; i < FS_TRACE_SLOTS; i++)
             if (!fs_traces[i].f) {
                 fs_traces[i].f = f;
                 snprintf(fs_traces[i].name, sizeof fs_traces[i].name, "%s", name);
                 fs_traces[i].bytes = fs_traces[i].reads = fs_traces[i].ticks = 0;
+                fs_traces[i].stat = st;
                 break;
             }
         mutexUnlock(&fs_trace_lock);
@@ -214,14 +266,15 @@ PHYSFS_File *__wrap_PHYSFS_openRead(const char *name) {
 }
 
 int64_t __wrap_PHYSFS_readBytes(PHYSFS_File *f, void *buf, uint64_t n) {
-    if (!trace_on) return __real_PHYSFS_readBytes(f, buf, n);
     u64 t0 = armGetSystemTick();
     int64_t r = __real_PHYSFS_readBytes(f, buf, n);
     u64 dt = armGetSystemTick() - t0;
     mutexLock(&fs_trace_lock);
     for (int i = 0; i < FS_TRACE_SLOTS; i++)
         if (fs_traces[i].f == f) {
-            if (r > 0) {
+            if (r > 0) fs_stats[fs_traces[i].stat].bytes += r;
+            fs_stats[fs_traces[i].stat].ticks += dt;
+            if (r > 0 && trace_on) {
                 /* Files kept open (fonts, music) are never closed: log as they go. */
                 if ((fs_traces[i].bytes >> 22) != ((fs_traces[i].bytes + r) >> 22))
                     fe_log("trace: reading %s: %llu MB so far\n", fs_traces[i].name,
@@ -237,11 +290,11 @@ int64_t __wrap_PHYSFS_readBytes(PHYSFS_File *f, void *buf, uint64_t n) {
 }
 
 int __wrap_PHYSFS_close(PHYSFS_File *f) {
-    if (trace_on) {
+    {
         mutexLock(&fs_trace_lock);
         for (int i = 0; i < FS_TRACE_SLOTS; i++)
             if (fs_traces[i].f == f) {
-                if (fs_traces[i].bytes >= 256 * 1024)
+                if (trace_on && fs_traces[i].bytes >= 256 * 1024)
                     fe_log("trace: read %s: %llu KB in %llu reads, %.0f ms\n", fs_traces[i].name,
                            (unsigned long long)(fs_traces[i].bytes >> 10), (unsigned long long)fs_traces[i].reads,
                            armTicksToNs(fs_traces[i].ticks) / 1e6);
@@ -1505,6 +1558,7 @@ static void run_game(const struct game *g) {
                    (unsigned long long)__atomic_exchange_n(&iobuf_reads, 0, __ATOMIC_RELAXED),
                    (unsigned long long)(__atomic_exchange_n(&iobuf_bytes, 0, __ATOMIC_RELAXED) >> 10),
                    armTicksToNs(__atomic_exchange_n(&iobuf_ticks, 0, __ATOMIC_RELAXED)) / 1e6);
+            fs_stats_report();
             new_frames = 0;
             t_run = t_draw = t_swap = t_max = t_gpu = 0;
             gpu_samples = late_frames = 0;
