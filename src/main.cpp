@@ -249,7 +249,10 @@ int main(int argc, char *argv[]) {
     freopen("sdmc:/mkxp/native/mkxp-err.log", "w", stderr);
     setvbuf(stdout, NULL, _IOLBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
-    printf("mkxp-z native for Switch 2 starting\n");
+    printf("mkxp-z native for Switch 2 starting (built " __DATE__ " " __TIME__ ")\n");
+    fprintf(stderr, "mkxp-z native built " __DATE__ " " __TIME__ "\n");
+    /* OpenAL Soft logs to stderr. */
+    setenv("ALSOFT_LOGLEVEL", "3", 1);
 #endif
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
     SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
@@ -452,7 +455,18 @@ int main(int argc, char *argv[]) {
     (void)setupWindowIcon;
 #endif
 
+#ifdef __SWITCH__
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
+      Debug() << "SDL audio init failed:" << SDL_GetError();
+    else
+      Debug() << "SDL audio driver:" << (SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none")
+              << "devices:" << SDL_GetNumAudioDevices(0);
+#endif
     ALCdevice *alcDev = alcOpenDevice(0);
+#ifdef __SWITCH__
+    if (!alcDev)
+      Debug() << "alcOpenDevice failed, alc error" << alcGetError(nullptr) << "SDL:" << SDL_GetError();
+#endif
 
     if (!alcDev) {
       showInitError("Could not detect an available audio device.");
