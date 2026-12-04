@@ -172,14 +172,17 @@ end
 module NXTrace
   WATCH_LOUD = {
     "Object" => %i[mainFunction mainFunctionDebug load_scripts_from_folder pbCallTitle],
-    "Scene_Map" => %i[main transfer_player],
+    "Scene_Map" => %i[main transfer_player autofade disposeSpritesets createSpritesets],
   }
   WATCH_QUIET = {
     "Scene_Map" => %i[update updateSpritesets],
-    "Game_Map" => %i[update setup],
-    "Game_Player" => %i[update],
+    "Game_Player" => %i[update moveto straighten center],
     "Interpreter" => %i[update execute_command],
     "Spriteset_Map" => %i[initialize update dispose],
+    # The steps of Scene_Map#transfer_player (Pokémon Essentials).
+    "Object" => %i[pbBridgeOff pbResetBridgePriorities pbLoadRxData pbGetTimeNow pbBGMFade],
+    "PokemonMapFactory" => %i[setup setMapChanging setMapChanged],
+    "Game_Map" => %i[update setup autoplay],
   }
   @watch_busy = false
   @watch_n = 0
@@ -225,6 +228,26 @@ module NXTrace
     NXTrace.log("watch #{cname}##{name} failed: #{e.class}: #{e.message}")
   ensure
     @watch_busy = false
+  end
+end
+# GC.start runs the finalizers right away (Essentials calls it on each map
+# transfer): log around it.
+module GC
+  class << self
+    unless method_defined?(:nx_trace_start)
+      alias_method :nx_trace_start, :start
+      def start(*a, **k)
+        NXTrace.log("GC.start begin (#{GC.count} GCs so far)")
+        done = false
+        begin
+          r = nx_trace_start(*a, **k)
+          done = true
+          r
+        ensure
+          NXTrace.log(done ? "GC.start end" : "GC.start left abnormally: #{$!.inspect[0, 200]}")
+        end
+      end
+    end
   end
 end
 class Module
