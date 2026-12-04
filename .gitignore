@@ -78,3 +78,9 @@ DerivedData/
 
 ## Gcc Patch
 /*.gcno
+/build-switch2/
+/stage1.log
+/stage2.log
+/switch/build/
+/switch/*.elf
+/switch/*.nro

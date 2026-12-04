@@ -20,13 +20,12 @@ TARGET		:=	mkxp-z-nx
 BUILD		:=	build
 
 ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
-CFLAGS	:=	-g -Wall -O2 -ffunction-sections -fdata-sections $(ARCH) -D__SWITCH__ \
-		-I$(LIBRETRO_H) -I$(PORTLIBS)/include -I$(LIBNX)/include \
-		-I$(DEVKITPRO)/portlibs/switch/include
+CFLAGS	:=	-g -Wall -O2 -ffunction-sections -fdata-sections $(ARCH) $(CPPFLAGS) \
+		-I$(LIBRETRO_H) -I$(PORTLIBS)/include -I$(LIBNX)/include
 LDFLAGS	=	-specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map -Wl,--gc-sections
 
 LIBS	:=	-Wl,--whole-archive $(CORE_LIB) -Wl,--no-whole-archive \
-		-L$(PORTLIBS)/lib -L$(DEVKITPRO)/portlibs/switch/lib -L$(LIBNX)/lib \
+		$(OVERLAY_LIBPATHS) -L$(PORTLIBS)/lib -L$(LIBNX)/lib \
 		-lSDL2_ttf -lSDL2 -lfreetype -lharfbuzz -lpng16 -lbz2 -lz \
 		-lEGL -lGLESv2 -lglapi -ldrm_nouveau \
 		-lstdc++ -lm -lnx
