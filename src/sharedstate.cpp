@@ -21,6 +21,10 @@
 
 #ifdef __SWITCH__
 #include "nx_gamefs.h"
+extern "C" void nx_mark(const char *what);
+#  define NX_MARK(s) nx_mark(s)
+#else
+#  define NX_MARK(s)
 #endif
 #include "sharedstate.h"
 
@@ -192,7 +196,9 @@ struct SharedStatePrivate
 		if (config.pathCache)
 			fileSystem.createPathCache();
 
+		NX_MARK("state: path cache done, font sets next");
 		fileSystem.initFontSets(fontState);
+		NX_MARK("state: font sets done");
 #endif // MKXPZ_RETRO
 
 		globalTexW = 128;
@@ -202,8 +208,10 @@ struct SharedStatePrivate
 
 		/* RGSS3 games will call setup_midi, so there's
 		 * no need to do it on startup */
+		NX_MARK("state: GL textures ready, MIDI next");
 		if (rgssVer <= 2)
 			midiState.initIfNeeded(threadData->config);
+		NX_MARK("state: MIDI ready");
 	}
 
 	~SharedStatePrivate()
@@ -254,8 +262,11 @@ void SharedState::initInstance(Exception &exception, RGSSThreadData *threadData)
 
 	MKXPZ_TRY
 	{
+		NX_MARK("fonts: defaults");
 		Font::initDefaults(instance->p->fontState);
+		NX_MARK("fonts: default font");
 		defaultFont = new Font();
+		NX_MARK("fonts: ready");
 	}
 	MKXPZ_CATCH (const Exception &)
 	{
@@ -471,6 +482,7 @@ SharedState::SharedState(Exception &exception, RGSSThreadData *threadData)
 	MKXPZ_TRY
 	{
 		p->init(threadData);
+		NX_MARK("state: init done");
 		p->screen = p->graphics.getScreen();
 	}
 	MKXPZ_CATCH (const Exception &)
