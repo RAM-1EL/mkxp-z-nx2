@@ -11,9 +11,11 @@
  *   sdmc:/mkxp/saves/                  the core's save directory
  *   sdmc:/mkxp/options.ini             core option overrides: key = value
  *   sdmc:/mkxp/mkxp.log                the core's and this frontend's log
+ *   sdmc:/mkxp/mkxp-prev.log           the log of the run before
  *
  * Hold + and - together for a second and a half to quit.
  */
+#include <errno.h>
 #include <switch.h>
 
 #include <SDL2/SDL.h>
@@ -1178,7 +1180,12 @@ static void scan_games(void) {
         char full[512];
         snprintf(full, sizeof full, GAMES_DIR "/%s", e->d_name);
         struct stat st;
-        if (stat(full, &st)) continue;
+        if (stat(full, &st)) {
+            fe_log("games/%s: stat failed (errno %d)\n", e->d_name, errno);
+            continue;
+        }
+        fe_log("games/%s: %s, %lld bytes\n", e->d_name, S_ISDIR(st.st_mode) ? "folder" : "file",
+               (long long)st.st_size);
         if (S_ISDIR(st.st_mode)) {
             if (!find_game_ini(full, g->path, sizeof g->path, 1)) {
                 skip(e->d_name, "dossier sans Game.ini (copie incomplete ?)");
@@ -1516,6 +1523,9 @@ static int real_main(void) {
     mkdir(GAMES_DIR, 0777);
     mkdir(SYSTEM_DIR, 0777);
     mkdir(SAVES_DIR, 0777);
+    /* The previous run's log is kept: opening the app again would erase it. */
+    remove(ROOT_DIR "/mkxp-prev.log");
+    rename(LOG_FILE, ROOT_DIR "/mkxp-prev.log");
     log_file = fopen(LOG_FILE, "w");
     fe_log("mkxp-z NX starting\n");
 
