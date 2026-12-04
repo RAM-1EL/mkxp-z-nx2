@@ -46,26 +46,33 @@
 /* ------------------------------------------------------------------ log -- */
 
 static FILE *log_file;
+/* The core logs every WASI call at debug level: tens of thousands of lines
+ * while a game starts, which crawls on the SD card. Debug lines are only kept
+ * with "frontend_log_level = debug" in options.ini. */
+static enum retro_log_level log_min_level = RETRO_LOG_INFO;
 
-static void log_vprintf(const char *prefix, const char *fmt, va_list ap) {
+static void log_vprintf(const char *prefix, bool flush, const char *fmt, va_list ap) {
     if (!log_file) return;
     fputs(prefix, log_file);
     vfprintf(log_file, fmt, ap);
-    fflush(log_file);
+    /* A crash only shows the generic error screen: what led to it must be on
+     * the card, so warnings and errors are written at once. */
+    if (flush) fflush(log_file);
 }
 
 static void fe_log(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    log_vprintf("[frontend] ", fmt, ap);
+    log_vprintf("[frontend] ", true, fmt, ap);
     va_end(ap);
 }
 
 static void core_log(enum retro_log_level level, const char *fmt, ...) {
     static const char *const names[] = {"[debug] ", "[info] ", "[warn] ", "[error] "};
+    if (level < log_min_level) return;
     va_list ap;
     va_start(ap, fmt);
-    log_vprintf(level <= RETRO_LOG_ERROR ? names[level] : "[core] ", fmt, ap);
+    log_vprintf(level <= RETRO_LOG_ERROR ? names[level] : "[core] ", level >= RETRO_LOG_INFO, fmt, ap);
     va_end(ap);
 }
 
@@ -120,8 +127,16 @@ static void load_option_overrides(void) {
             value[n - 1] = 0;
             value++;
         }
-        option_set(trim(s), value, true);
-        fe_log("option override: %s = %s\n", trim(s), value);
+        char *key = trim(s);
+        fe_log("option override: %s = %s\n", key, value);
+        if (!strcmp(key, "frontend_log_level")) {
+            log_min_level = !strcmp(value, "debug") ? RETRO_LOG_DEBUG
+                          : !strcmp(value, "warn")  ? RETRO_LOG_WARN
+                          : !strcmp(value, "error") ? RETRO_LOG_ERROR
+                                                    : RETRO_LOG_INFO;
+            continue;
+        }
+        option_set(key, value, true);
     }
     fclose(f);
 }
@@ -817,7 +832,18 @@ static int menu(void) {
 
 /* ------------------------------------------------------------------ run -- */
 
+static void draw_loading(const char *title) {
+    char line[200];
+    snprintf(line, sizeof line, "Chargement de %s...", title);
+    reset_draw_state(screen_w, screen_h);
+    glClearColor(0.08f, 0.09f, 0.13f, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_text(font, line, 80, screen_h / 2 - 30, 1, 1, 1);
+    SDL_GL_SwapWindow(window);
+}
+
 static void run_game(const struct game *g) {
+    draw_loading(g->title);
     fe_log("loading %s (%s)\n", g->title, g->path);
     struct retro_game_info info = {g->path, NULL, 0, NULL};
     if (!retro_load_game(&info)) {
@@ -839,6 +865,7 @@ static void run_game(const struct game *g) {
 
     Uint64 freq = SDL_GetPerformanceFrequency(), last = SDL_GetPerformanceCounter();
     Uint32 quit_since = 0;
+    unsigned long frames = 0;
     while (!core_wants_shutdown && pump_events()) {
         input_poll();
         if (held(RETRO_DEVICE_ID_JOYPAD_START) && held(RETRO_DEVICE_ID_JOYPAD_SELECT)) {
@@ -851,7 +878,17 @@ static void run_game(const struct game *g) {
         if (frame_time_cb_set) frame_time_cb.callback((retro_usec_t)((now - last) * 1000000 / freq));
         last = now;
         retro_run();
-        present_frame();
+        if (have_frame) {
+            present_frame();
+        } else {
+            /* Until the game draws its first frame (Ruby still loading scripts). */
+            draw_loading(g->title);
+        }
+        frames++;
+        if (frames % 600 == 0) {
+            /* Heartbeat: shows in the log whether the game runs or hangs. */
+            fe_log("frame %lu, %s\n", frames, have_frame ? "game drawing" : "no game frame yet");
+        }
     }
     fe_log("leaving the game\n");
     retro_unload_game();
