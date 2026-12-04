@@ -158,6 +158,95 @@ static void load_option_overrides(void) {
     fclose(f);
 }
 
+/* ---------------------------------------------------------- crash report -- */
+/* A native crash only shows kaiHEN's generic error screen. These write where
+ * it happened to sdmc:/mkxp/crash.txt; "offset" is the address in
+ * mkxp-z-nx.elf (aarch64-none-elf-addr2line -f -C -e mkxp-z-nx.elf <offset>). */
+extern char __start__[], __rodata_start[];
+
+static void crash_write_addr(FILE *f, const char *what, u64 addr) {
+    u64 base = (u64)__start__, end = (u64)__rodata_start;
+    if (addr >= base && addr < end)
+        fprintf(f, "%s 0x%016llx offset 0x%llx\n", what, (unsigned long long)addr, (unsigned long long)(addr - base));
+    else
+        fprintf(f, "%s 0x%016llx (outside the program's code)\n", what, (unsigned long long)addr);
+}
+
+static u64 mem_used(void) {
+    u64 v = 0;
+    svcGetInfo(&v, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    return v;
+}
+
+static u64 mem_total(void) {
+    u64 v = 0;
+    svcGetInfo(&v, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    return v;
+}
+
+static void crash_report_mem(FILE *f) {
+    u64 total = 0, used = 0;
+    svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    fprintf(f, "memory used %llu MB of %llu MB\n", (unsigned long long)(used >> 20), (unsigned long long)(total >> 20));
+}
+
+u8 __nx_exception_stack[0x10000] __attribute__((aligned(16)));
+u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
+
+void __libnx_exception_handler(ThreadExceptionDump *ctx) {
+    FILE *f = fopen(ROOT_DIR "/crash.txt", "w");
+    if (f) {
+        fprintf(f, "mkxp-z NX crash: exception 0x%x, esr 0x%x, fault address 0x%llx, core %u\n", ctx->error_desc,
+                ctx->esr, (unsigned long long)ctx->far.x, svcGetCurrentProcessorNumber());
+        crash_write_addr(f, "pc", ctx->pc.x);
+        crash_write_addr(f, "lr", ctx->lr.x);
+        fprintf(f, "sp 0x%016llx fp 0x%016llx\n", (unsigned long long)ctx->sp.x, (unsigned long long)ctx->fp.x);
+        /* Frame-pointer chain, then code addresses found on the stack. */
+        u64 fp = ctx->fp.x;
+        for (int i = 0; i < 24 && fp && !(fp & 7) && fp >= ctx->sp.x && fp - ctx->sp.x < 0x1000000; i++) {
+            u64 *frame = (u64 *)fp;
+            crash_write_addr(f, "frame", frame[1]);
+            if (frame[0] <= fp) break;
+            fp = frame[0];
+        }
+        u64 *stack = (u64 *)ctx->sp.x;
+        for (int i = 0, n = 0; i < 2048 && n < 32; i++) {
+            u64 v = stack[i];
+            if (v >= (u64)__start__ && v < (u64)__rodata_start) {
+                crash_write_addr(f, "stack", v);
+                n++;
+            }
+        }
+        for (int i = 0; i < 29; i++) fprintf(f, "x%d 0x%llx\n", i, (unsigned long long)ctx->cpu_gprs[i].x);
+        crash_report_mem(f);
+        fclose(f);
+    }
+    if (log_file) {
+        fprintf(log_file, "[frontend] CRASH: exception 0x%x at pc offset 0x%llx, details in crash.txt\n",
+                ctx->error_desc, (unsigned long long)(ctx->pc.x - (u64)__start__));
+        fflush(log_file);
+    }
+}
+
+/* abort() (failed allocation, assertion...) leaves no trace either. */
+void __real_abort(void) __attribute__((noreturn));
+void __wrap_abort(void) __attribute__((noreturn));
+void __wrap_abort(void) {
+    FILE *f = fopen(ROOT_DIR "/crash.txt", "w");
+    if (f) {
+        fprintf(f, "mkxp-z NX: abort() called\n");
+        crash_write_addr(f, "called from", (u64)__builtin_extract_return_addr(__builtin_return_address(0)));
+        crash_report_mem(f);
+        fclose(f);
+    }
+    if (log_file) {
+        fprintf(log_file, "[frontend] CRASH: abort() called, details in crash.txt\n");
+        fflush(log_file);
+    }
+    __real_abort();
+}
+
 /* ------------------------------------------------------------ GL helpers -- */
 
 static const char *const quad_vs =
@@ -1058,11 +1147,12 @@ static void run_game(const struct game *g) {
              * where the time goes (core = retro_run, Ruby + rendering). */
             double ms = 1000.0 / freq, secs = (double)(t3 - win_start) / freq;
             fe_log("frame %lu, %s: %.1f fps; per frame core %.1f ms (max %.1f), gpu %.1f ms, draw %.1f ms, "
-                   "swap %.1f ms; %u late; audio queued %u ms\n",
+                   "swap %.1f ms; %u late; audio queued %u ms; memory %llu/%llu MB\n",
                    frames, have_frame ? "game drawing" : "no game frame yet", 300 / secs, t_run * ms / 300,
                    t_max * ms, gpu_samples ? t_gpu * ms / gpu_samples : 0.0, t_draw * ms / 300,
                    t_swap * ms / 300, late_frames,
-                   audio_dev ? SDL_GetQueuedAudioSize(audio_dev) * 1000u / (Uint32)(audio_rate * 4) : 0u);
+                   audio_dev ? SDL_GetQueuedAudioSize(audio_dev) * 1000u / (Uint32)(audio_rate * 4) : 0u,
+                   (unsigned long long)(mem_used() >> 20), (unsigned long long)(mem_total() >> 20));
             t_run = t_draw = t_swap = t_max = t_gpu = 0;
             gpu_samples = late_frames = 0;
             win_start = t3;
