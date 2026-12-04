@@ -10,6 +10,7 @@
 #include "util/json5pp.hpp"
 #include "binding-util.h"
 
+#ifndef MKXPZ_NO_HTTP /* Switch native: JSON only, no HTTP */
 #include "net/net.h"
 
 VALUE stringMap2hash(mkxp_net::StringMap &map) {
@@ -194,6 +195,8 @@ RB_METHOD_GUARD(httpPostBody) {
 }
 RB_METHOD_GUARD_END
 
+#endif // MKXPZ_NO_HTTP
+
 VALUE json2rb(json5pp::value const &v) {
     VALUE ret;
     bool failure = false;
@@ -335,9 +338,11 @@ RB_METHOD_GUARD_END
 
 void httpBindingInit() {
     VALUE mNet = rb_define_module("HTTPLite");
+#ifndef MKXPZ_NO_HTTP
     _rb_define_module_function(mNet, "get", httpGet);
     _rb_define_module_function(mNet, "post", httpPost);
     _rb_define_module_function(mNet, "post_body", httpPostBody);
+#endif
     
     VALUE mNetJSON = rb_define_module_under(mNet, "JSON");
     _rb_define_module_function(mNetJSON, "stringify", httpJsonStringify);

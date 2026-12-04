@@ -33,7 +33,7 @@ binding_source = [files(
     'filesystem-binding.cpp',
     'windowvx-binding.cpp',
     'tilemapvx-binding.cpp',
-    'http-binding.cpp'
+    'http-binding.cpp' # Switch native: JSON only (MKXPZ_NO_HTTP)
 )]
 
 if steamworks == true

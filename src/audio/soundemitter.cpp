@@ -33,6 +33,8 @@
 #ifdef MKXPZ_RETRO
 #  include <sndfile.hh>
 #  include "sandbox-serial-util.h"
+#elif defined(MKXPZ_SNDFILE)
+#  include <sndfile.hh>
 #else
 #  include <SDL_sound.h>
 #endif // MKXPZ_RETRO
@@ -196,15 +198,47 @@ void SoundEmitter::stop()
 
 struct SoundOpenHandler : FileSystem::OpenHandler
 {
-#ifdef MKXPZ_RETRO
-	int errnum;
-#endif // MKXPZ_RETRO
+#if defined(MKXPZ_RETRO) || defined(MKXPZ_SNDFILE)
+	int errnum = 0;
+#endif // MKXPZ_RETRO || MKXPZ_SNDFILE
 	SoundBuffer *buffer;
 
 	SoundOpenHandler()
 	    : buffer(0)
 	{}
 
+#if !defined(MKXPZ_RETRO) && defined(MKXPZ_SNDFILE)
+	/* Switch native: decoded with libsndfile, as the libretro build does,
+	 * reading through the SDL_RWops (sndfilesource.cpp's sfvirtual). */
+	bool tryRead(SDL_RWops &ops, const char *ext)
+	{
+		(void)ext;
+		extern SF_VIRTUAL_IO sfvirtual;
+		bool ok = false;
+		{
+			SndfileHandle handle(sfvirtual, &ops);
+			if (!(errnum = handle.error()))
+			{
+				uint8_t sampleSize = 2;
+				uint32_t sampleCount = (uint32_t)handle.frames() * (uint32_t)handle.channels();
+				int16_t *buf = (int16_t *)std::malloc(sampleSize * sampleCount);
+				if (buf)
+				{
+					buffer = new SoundBuffer;
+					buffer->bytes = sampleSize * sampleCount;
+					ALenum alFormat = chooseALFormat(sampleSize, handle.channels());
+					handle.read(buf, sampleCount);
+					AL::Buffer::uploadData(buffer->alBuffer, alFormat, buf,
+					                       buffer->bytes, handle.samplerate());
+					std::free(buf);
+					ok = true;
+				}
+			}
+		}
+		SDL_RWclose(&ops);
+		return ok;
+	}
+#else
 	bool tryRead(
 #ifdef MKXPZ_RETRO
 		std::shared_ptr<struct FileSystem::File> ops,
@@ -272,6 +306,7 @@ struct SoundOpenHandler : FileSystem::OpenHandler
 
 		return true;
 	}
+#endif // !MKXPZ_RETRO && MKXPZ_SNDFILE
 };
 
 SoundBuffer *SoundEmitter::allocateBuffer(const std::string &filename)
@@ -306,7 +341,7 @@ SoundBuffer *SoundEmitter::allocateBuffer(const std::string &filename)
 				sizeof(buf),
 				"Unable to decode sound: %s: %s",
 				filename.c_str(),
-#ifdef MKXPZ_RETRO
+#if defined(MKXPZ_RETRO) || defined(MKXPZ_SNDFILE)
 				sf_error_number(handler.errnum)
 #else
 				Sound_GetError()

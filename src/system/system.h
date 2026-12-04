@@ -14,7 +14,7 @@
 #define MKXPZ_PLATFORM_MACOS 1
 #define MKXPZ_PLATFORM_LINUX 2
 
-#if defined(__linux__) || defined(MKXPZ_RETRO)
+#if defined(__linux__) || defined(MKXPZ_RETRO) || defined(__SWITCH__)
 #  define MKXPZ_PLATFORM MKXPZ_PLATFORM_LINUX
 #elif defined _WIN32
 #  define MKXPZ_PLATFORM MKXPZ_PLATFORM_WINDOWS

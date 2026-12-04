@@ -1,0 +1,55 @@
+# mkxp-z NX native: links desktop mkxp-z (libmkxp-z-nx.a and its subproject
+# libraries, built by build.sh into ../../build-switch2-native) with native
+# Ruby + YJIT (ruby-nx's prefix) into an NRO for kaiHEN.
+.SUFFIXES:
+ifeq ($(strip $(DEVKITPRO)),)
+$(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/devkitpro")
+endif
+TOPDIR ?= $(CURDIR)
+include $(DEVKITPRO)/libounce/switch2_rules
+NAND_GUARD	?=	$(HOME)/kaihen-ports/tools/nand-guard.sh
+
+APP_TITLE	:=	mkxp-z NX native
+APP_AUTHOR	:=	mkxp-z, port Switch 2
+APP_VERSION	:=	0.1.0
+
+MKXP_BUILD	?=	$(TOPDIR)/../../build-switch2-native
+RUBY_NX		?=	$(HOME)/kaihen-ports/ruby-nx/prefix
+TARGET		:=	mkxp-z-native
+BUILD		:=	build
+
+ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
+LDFLAGS	=	-specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map -Wl,--gc-sections
+
+MKXP_LIBS	:=	$(MKXP_BUILD)/libmkxp-z-nx.a $(MKXP_BUILD)/libmkxp-polyfill.a \
+			$(shell find $(MKXP_BUILD)/subprojects -name '*.a' 2>/dev/null | sort)
+KAIHEN_JIT	:=	$(PORTLIBS_SWITCH2)/lib/kaihen-jit.o
+
+LIBS	:=	-Wl,--start-group $(BUILD)/nx_glue.o $(MKXP_LIBS) $(RUBY_NX)/lib/libruby-nx.a $(KAIHEN_JIT) -Wl,--end-group \
+		$(OVERLAY_LIBPATHS) -L$(PORTLIBS)/lib -L$(LIBNX)/lib \
+		-lSDL2_ttf -lSDL2_image -lpng16 -ljpeg -lwebp -lharfbuzz -lfreetype -lbz2 -lz \
+		-lSDL2 -lEGL -lGLESv2 -lglapi -ldrm_nouveau \
+		-lstdc++ -lm -lpthread -lnx
+
+.PHONY: all clean
+
+all: $(TARGET).nro
+
+$(BUILD):
+	@mkdir -p $@
+
+$(BUILD)/nx_glue.o: nx_glue.c | $(BUILD)
+	$(CC) -g -O2 -Wall $(ARCH) -I$(TOPDIR)/../../subprojects/libretro-common/include -c $< -o $@
+
+$(TARGET).elf: $(BUILD)/nx_glue.o $(MKXP_LIBS) $(RUBY_NX)/lib/libruby-nx.a | $(BUILD)
+	$(CXX) $(LDFLAGS) -Wl,-u,main $(LIBS) -o $@
+
+$(BUILD)/control.nacp: | $(BUILD)
+	nacptool --create "$(APP_TITLE)" "$(APP_AUTHOR)" "$(APP_VERSION)" $@
+
+$(TARGET).nro: $(TARGET).elf $(BUILD)/control.nacp
+	@$(NAND_GUARD) $<
+	elf2nro $< $@ --nacp=$(BUILD)/control.nacp --icon=$(LIBNX)/default_icon.jpg
+
+clean:
+	rm -rf $(BUILD) $(TARGET).elf $(TARGET).nro

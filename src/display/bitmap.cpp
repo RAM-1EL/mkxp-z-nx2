@@ -38,7 +38,11 @@
 #  include <SDL_ttf.h>
 #  include <SDL_rect.h>
 #  include <SDL_surface.h>
-#  include <pixman.h>
+#  ifdef MKXPZ_PIXMAN_REGION
+#    include <pixman-region/pixman-region.h>
+#  else
+#    include <pixman.h>
+#  endif
 #endif // MKXPZ_RETRO
 
 #include "gl-util.h"

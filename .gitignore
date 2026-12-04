@@ -84,3 +84,7 @@ DerivedData/
 /switch/build/
 /switch/*.elf
 /switch/*.nro
+/build-switch2-native/
+/switch/native/build/
+/switch/native/*.elf
+/switch/native/*.nro

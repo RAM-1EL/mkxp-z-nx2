@@ -28,10 +28,15 @@
 
 #include <SDL.h>
 #include <SDL_image.h>
+#ifndef MKXPZ_SNDFILE
 #include <SDL_sound.h>
+#endif
 #include <SDL_ttf.h>
 
 #include <assert.h>
+#ifdef __SWITCH__
+#include <sys/stat.h>
+#endif
 #include <string.h>
 #include <string>
 #include <unistd.h>
@@ -117,8 +122,21 @@ static void printGLInfo() {
 static SDL_GLContext initGL(SDL_Window *win, Config &conf,
                             RGSSThreadData *threadData);
 
+#ifdef __SWITCH__
+extern "C" void *__aarch64_read_tp(void);
+#endif
+
 int rgssThreadFun(void *userdata) {
   RGSSThreadData *threadData = static_cast<RGSSThreadData *>(userdata);
+
+#ifdef __SWITCH__
+  /* YJIT's Rust code, built for Linux, reads the thread pointer from
+   * tpidr_el0; libounce keeps it elsewhere (-mtp=soft). */
+  {
+    void *tp = __aarch64_read_tp();
+    __asm__ volatile("msr tpidr_el0, %0" ::"r"(tp));
+  }
+#endif
 
 #ifdef MKXPZ_INIT_GL_LATER
   threadData->glContext =
@@ -216,6 +234,18 @@ static void setupWindowIcon(const Config &conf, SDL_Window *win) {
 }
 
 int main(int argc, char *argv[]) {
+#ifdef __SWITCH__
+    /* Logs go to the SD card (kaiHEN only shows a generic error screen). */
+    mkdir("sdmc:/mkxp", 0777);
+    mkdir("sdmc:/mkxp/native", 0777);
+    remove("sdmc:/mkxp/native/mkxp-prev.log");
+    rename("sdmc:/mkxp/native/mkxp.log", "sdmc:/mkxp/native/mkxp-prev.log");
+    freopen("sdmc:/mkxp/native/mkxp.log", "w", stdout);
+    freopen("sdmc:/mkxp/native/mkxp.log", "a", stderr);
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+    printf("mkxp-z native for Switch 2 starting\n");
+#endif
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
     SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
 
@@ -310,6 +340,7 @@ int main(int argc, char *argv[]) {
       return 0;
     }
 
+#ifndef MKXPZ_SNDFILE
     if (Sound_Init() == 0) {
       showInitError(std::string("Error initializing SDL_sound: ") +
                     Sound_GetError());
@@ -323,6 +354,7 @@ int main(int argc, char *argv[]) {
 
       return 0;
     }
+#endif
 #if defined(__WIN32__)
     WSAData wsadata = {0};
     if (WSAStartup(0x101, &wsadata) || wsadata.wVersion != 0x101) {
@@ -457,7 +489,12 @@ int main(int argc, char *argv[]) {
 #endif
 
     /* Start RGSS thread */
+#ifdef __SWITCH__
+    /* Ruby needs a big stack (the default thread stack is far too small). */
+    SDL_Thread *rgssThread = SDL_CreateThreadWithStackSize(rgssThreadFun, "rgss", 16 * 1024 * 1024, &rtData);
+#else
     SDL_Thread *rgssThread = SDL_CreateThread(rgssThreadFun, "rgss", &rtData);
+#endif
 
     /* Start event processing */
     eventThread.process(rtData);
@@ -512,7 +549,9 @@ int main(int argc, char *argv[]) {
 #ifdef MKXPZ_STEAM
     STEAMSHIM_deinit();
 #endif
+#ifndef MKXPZ_SNDFILE
     Sound_Quit();
+#endif
     TTF_Quit();
     IMG_Quit();
     SDL_Quit();

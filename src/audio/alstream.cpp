@@ -228,10 +228,10 @@ struct ALStreamOpenHandler : FileSystem::OpenHandler
 			if ((source = createVorbisSource(errorMsg, ops, looped)) != nullptr)
 				return true;
 
-#ifdef MKXPZ_RETRO
+#if defined(MKXPZ_RETRO) || defined(MKXPZ_SNDFILE)
 			else if ((source = createSndfileSource(errorMsg, ops, looped)) != nullptr)
 				return true;
-#endif // MKXPZ_RETRO
+#endif // MKXPZ_RETRO || MKXPZ_SNDFILE
 		}
 
 		else if (!strcmp(sig, "MThd"))
@@ -245,7 +245,7 @@ struct ALStreamOpenHandler : FileSystem::OpenHandler
 			}
 		}
 
-#ifdef MKXPZ_RETRO
+#if defined(MKXPZ_RETRO) || defined(MKXPZ_SNDFILE)
 		else if ((source = createSndfileSource(errorMsg, ops, looped)) != nullptr)
 #else
 		else if ((source = createSDLSource(errorMsg, ops, ext, STREAM_BUF_SIZE, looped)) != nullptr)

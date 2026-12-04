@@ -257,7 +257,11 @@ void Config::read(int argc, char *argv[], int forceRgssVersion) {
         {"JITVerboseLevel", 0},
         {"JITMaxCache", 100},
         {"JITMinCalls", 10000},
+#ifdef __SWITCH__
+        {"YJITEnable", true}, // runs on kaiHEN's JIT
+#else
         {"YJITEnable", false},
+#endif
         {"dumpAtlas", false},
         {"bindingNames", json::object({
             {"a", "A"},

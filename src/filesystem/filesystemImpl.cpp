@@ -100,6 +100,9 @@ std::string filesystemImpl::normalizePath(const char *path, bool preferred, bool
 std::string filesystemImpl::getDefaultGameRoot() {
 #ifdef MKXPZ_RETRO
     return "/"; // TODO: implement
+#elif defined(__SWITCH__)
+    /* For now, one game extracted here (a game picker comes later). */
+    return "sdmc:/mkxp/native/game/";
 #else
     char *p = SDL_GetBasePath();
     std::string ret(p);

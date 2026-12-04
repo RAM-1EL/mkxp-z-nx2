@@ -1242,6 +1242,9 @@ static void mriBindingExecute() {
         node = ruby_options(rubyArgsC.size(), const_cast<char**>(rubyArgsC.data()));
     } else if (conf.yjit.enabled) {
         rubyArgsC.push_back("--yjit");
+#ifdef __SWITCH__
+        rubyArgsC.push_back("--yjit-exec-mem-size=16");
+#endif
         // TODO: Maybe support --yjit-exec-mem-size, --yjit-call-threshold
         node = ruby_options(rubyArgsC.size(), const_cast<char**>(rubyArgsC.data()));
     } else {

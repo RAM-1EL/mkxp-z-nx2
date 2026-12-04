@@ -1,0 +1,21 @@
+# Meson cross file for mkxp-z NX native (desktop engine + binding-mri) on the
+# Switch 2 (libounce). system 'horizon' selects the native build in meson.build;
+# Ruby comes from ~/kaihen-ports/ruby-nx/prefix (see switch/native/build.sh).
+[binaries]
+c = '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-gcc'
+cpp = '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++'
+ar = '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-ar'
+strip = '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-strip'
+cmake = 'cmake'
+
+[built-in options]
+c_args = ['-mcpu=cortex-a78c+crypto', '-mtp=soft', '-fPIE', '-ffunction-sections', '-fdata-sections', '-D__SWITCH__', '-D__SWITCH2__', '-isystem', '/opt/devkitpro/libounce/include']
+cpp_args = ['-mcpu=cortex-a78c+crypto', '-mtp=soft', '-fPIE', '-ffunction-sections', '-fdata-sections', '-D__SWITCH__', '-D__SWITCH2__', '-isystem', '/opt/devkitpro/libounce/include']
+c_link_args = ['-specs=/opt/devkitpro/libounce/switch.specs', '-L/opt/devkitpro/libounce/lib']
+cpp_link_args = ['-specs=/opt/devkitpro/libounce/switch.specs', '-L/opt/devkitpro/libounce/lib']
+
+[host_machine]
+system = 'horizon'
+cpu_family = 'aarch64'
+cpu = 'cortex-a78c'
+endian = 'little'

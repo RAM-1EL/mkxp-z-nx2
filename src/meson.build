@@ -2,13 +2,30 @@ if get_option('cjk_fallback_font') == true
     global_args += '-DMKXPZ_CJK_FONT'
 endif
 
-if is_libretro
+if is_libretro or is_horizon
     cmake = import('cmake')
 
     global_args += '-DMPG123_NO_LARGENAME'
-    global_args += '-DGL_GLES_PROTOTYPES=0'
-
-    global_dependencies += subproject('libretro-common').get_variable('libretro_common')
+    if is_libretro
+        global_args += '-DGL_GLES_PROTOTYPES=0'
+        global_dependencies += subproject('libretro-common').get_variable('libretro_common')
+    else
+        # Switch 2 native: the libretro build's libraries from subprojects, and
+        # SDL2, SDL2_image, SDL2_ttf, freetype from devkitPro's portlibs (only
+        # their headers here; switch/native/Makefile links them). Sounds are
+        # decoded with libsndfile, as in the libretro build.
+        portlibs = '/opt/devkitpro/portlibs'
+        global_args += ['-I' + portlibs / 'switch2/include', '-I' + portlibs / 'switch/include',
+                        '-I' + portlibs / 'switch/include/SDL2', '-I' + portlibs / 'switch/include/freetype2',
+                        '-DMKXPZ_SNDFILE', '-DMKXPZ_PIXMAN_REGION', '-DMKXPZ_NO_HTTP',
+                        '-DMKXPZ_ALCDEVICE=ALCdevice', '-DSHARED_FLUID',
+                        '-D_GNU_SOURCE', '-DGHC_OS_DETECTED', '-DGHC_OS_LINUX',
+                        '-Wno-template-body',
+                        '-I' + meson.project_source_root() / 'subprojects/theora/include',
+                        '-I' + meson.project_source_root() / 'subprojects/vorbis/include',
+                        '-I' + meson.project_source_root() / 'subprojects/ogg/include',
+                        '-I' + meson.project_build_root() / 'subprojects/ogg/__CMake_build/include']
+    endif
 
     uchardet_options = cmake.subproject_options()
     uchardet_options.add_cmake_defines({
@@ -119,7 +136,7 @@ if is_libretro
         'ALSOFT_BACKEND_OPENSL': false,
         'ALSOFT_BACKEND_PORTAUDIO': false,
         'ALSOFT_BACKEND_SDL3': false,
-        'ALSOFT_BACKEND_SDL2': false,
+        'ALSOFT_BACKEND_SDL2': is_horizon,
         'ALSOFT_BACKEND_WAVE': false,
     })
     global_dependencies += cmake.subproject('openal-soft', options: openal_options).dependency('OpenAL')
@@ -336,7 +353,9 @@ if is_libretro
         'tests': 'disabled',
         'zlib': 'disabled',
     }
-    global_dependencies += subproject('freetype', default_options: freetype_options).get_variable('freetype_dep')
+    if is_libretro
+        global_dependencies += subproject('freetype', default_options: freetype_options).get_variable('freetype_dep')
+    endif
 
     theora_options = {
         'cflags': global_args,
@@ -472,7 +491,7 @@ main_source = files(
     'audio/audiostream.cpp',
     'audio/fluid-fun.cpp',
     'audio/midisource.cpp',
-    is_libretro ? 'audio/sndfilesource.cpp' : 'audio/sdlsoundsource.cpp',
+    is_libretro or is_horizon ? 'audio/sndfilesource.cpp' : 'audio/sdlsoundsource.cpp',
     'audio/soundemitter.cpp',
     'audio/vorbissource.cpp',
 
@@ -522,7 +541,7 @@ main_source = files(
         'input/keybindings.cpp',
     ],
 
-    is_libretro ? [] : [
+    is_libretro or is_horizon ? [] : [
         'net/LUrlParser.cpp',
         'net/net.cpp',
     ],

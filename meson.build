@@ -16,6 +16,10 @@ is_devkitppc = core_is_static and host_cpu_family == 'ppc'
 is_devkita64 = core_is_static and host_cpu_family == 'aarch64'
 is_devkitpro = is_devkitarm or is_devkitppc or is_devkita64
 is_orbisdev = core_is_static and host_cpu_family == 'x86_64'
+# Switch 2 native build (switch/native/meson-switch2-native.txt): the desktop
+# engine and binding-mri with Ruby from ruby-nx, as a static library that
+# switch/native/Makefile links into an NRO.
+is_horizon = not is_libretro and host_system == 'horizon'
 
 # Position-independent code is not supported on some platforms where we need to build a static library, e.g. https://github.com/vitasdk/vita-toolchain/issues/264
 use_pic = is_devkita64 or not core_is_static
@@ -119,7 +123,7 @@ if is_devkitarm
     global_args += '-mtp=soft'
 endif
 
-if is_devkita64
+if is_devkita64 or is_horizon
     # Switch 2 (switch/meson-switch2.txt): the cross file's -mcpu=cortex-a78c applies.
     if host_machine.cpu() != 'cortex-a78c'
         global_args += '-march=armv8-a'
@@ -911,6 +915,19 @@ else
             link_args: la.split(),
             win_subsystem: shim_ws,
             install: (host_system != 'windows'))
+    endif
+
+    if is_horizon
+        static_library('mkxp-z-nx',
+            sources: global_sources,
+            dependencies: global_dependencies,
+            include_directories: global_include_dirs,
+            c_args: global_args,
+            cpp_args: global_args + global_cpp_args,
+            pic: true,
+            install: true, # no thin archive (meson issue 9479)
+        )
+        subdir_done()
     endif
 
     executable(exe_name,
