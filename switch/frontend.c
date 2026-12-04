@@ -621,8 +621,46 @@ static int game_cmp(const void *a, const void *b) {
     return strcasecmp(((const struct game *)a)->title, ((const struct game *)b)->title);
 }
 
+/* Entries of the games folder that are not games, to tell the user why. */
+#define MAX_SKIPPED 8
+static char skipped[MAX_SKIPPED][160];
+static int num_skipped;
+
+static void skip(const char *name, const char *why) {
+    if (num_skipped < MAX_SKIPPED) snprintf(skipped[num_skipped++], sizeof *skipped, "%s : %s", name, why);
+    fe_log("skipped %s: %s\n", name, why);
+}
+
+/* Looks for Game.ini, whatever its case, in dir and, when depth > 0, in its
+ * subfolders: an extracted archive often puts the game in a folder of its own. */
+static bool find_game_ini(const char *dir, char *out, size_t out_size, int depth) {
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    struct dirent *e;
+    bool found = false;
+    while (!found && (e = readdir(d))) {
+        if (!strcasecmp(e->d_name, "Game.ini")) {
+            found = snprintf(out, out_size, "%s/%s", dir, e->d_name) < (int)out_size;
+        }
+    }
+    if (!found && depth > 0) {
+        rewinddir(d);
+        while (!found && (e = readdir(d))) {
+            if (e->d_name[0] == '.') continue;
+            char sub[512];
+            struct stat st;
+            if (snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name) >= (int)sizeof sub) continue;
+            if (stat(sub, &st) || !S_ISDIR(st.st_mode)) continue;
+            found = find_game_ini(sub, out, out_size, depth - 1);
+        }
+    }
+    closedir(d);
+    return found;
+}
+
 static void scan_games(void) {
     num_games = 0;
+    num_skipped = 0;
     DIR *d = opendir(GAMES_DIR);
     if (!d) return;
     struct dirent *e;
@@ -634,25 +672,18 @@ static void scan_games(void) {
         struct stat st;
         if (stat(full, &st)) continue;
         if (S_ISDIR(st.st_mode)) {
-            /* Find Game.ini whatever its case. */
-            DIR *gd = opendir(full);
-            if (!gd) continue;
-            struct dirent *ge;
-            bool found = false;
-            while ((ge = readdir(gd))) {
-                if (!strcasecmp(ge->d_name, "Game.ini")) {
-                    snprintf(g->path, sizeof g->path, "%s/%s", full, ge->d_name);
-                    found = true;
-                    break;
-                }
+            if (!find_game_ini(full, g->path, sizeof g->path, 1)) {
+                skip(e->d_name, "dossier sans Game.ini (copie incomplete ?)");
+                continue;
             }
-            closedir(gd);
-            if (!found) continue;
             snprintf(g->title, sizeof g->title, "%s", e->d_name);
             read_ini_title(g->path, g->title, sizeof g->title);
         } else if (has_ext(e->d_name, ".mkxpz") || has_ext(e->d_name, ".zip")) {
             snprintf(g->path, sizeof g->path, "%s", full);
             snprintf(g->title, sizeof g->title, "%s", e->d_name);
+        } else if (has_ext(e->d_name, ".rar") || has_ext(e->d_name, ".7z")) {
+            skip(e->d_name, "format non pris en charge, refaire en .zip sans compression (.mkxpz)");
+            continue;
         } else {
             continue;
         }
@@ -770,6 +801,8 @@ static int menu(void) {
             draw_text(font_small, "Aucun jeu dans sdmc:/mkxp/games/", 80, 170, 1, 1, 1);
             draw_text(font_small, "Un dossier par jeu (avec Game.ini), ou une archive .mkxpz / .zip.", 80, 220,
                       0.7f, 0.7f, 0.7f);
+            for (int i = 0; i < num_skipped; i++)
+                draw_text(font_small, skipped[i], 80, 300 + i * 45, 1.f, 0.6f, 0.4f);
         }
         for (int i = top; i < num_games && i < top + rows; i++) {
             float y = 150 + (i - top) * 60;
