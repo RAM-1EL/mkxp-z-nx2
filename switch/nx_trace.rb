@@ -165,6 +165,78 @@ begin
 rescue Exception => e
   NXTrace.log("trace_var failed: #{e.class}")
 end
+# How the game's main loop ends. The watched methods are wrapped as the game
+# defines them (each redefinition again). Loud ones log entering and leaving;
+# quiet ones (called each frame) log only a leave that is neither a return
+# nor an exception, which only throw, break or the engine itself can cause.
+module NXTrace
+  WATCH_LOUD = {
+    "Object" => %i[mainFunction mainFunctionDebug load_scripts_from_folder pbCallTitle],
+    "Scene_Map" => %i[main transfer_player],
+  }
+  WATCH_QUIET = {
+    "Scene_Map" => %i[update updateSpritesets],
+    "Game_Map" => %i[update setup],
+    "Game_Player" => %i[update],
+    "Interpreter" => %i[update execute_command],
+    "Spriteset_Map" => %i[initialize update dispose],
+  }
+  @watch_busy = false
+  @watch_n = 0
+
+  # The guard sits outside watch(): its ensure must not clear the flag on
+  # the nested calls that alias_method and define_method make.
+  def self.maybe_watch(mod, name)
+    return if @watch_busy || !mod.is_a?(Class)
+    watch(mod, name)
+  end
+
+  def self.watch(mod, name)
+    cname = mod.name
+    quiet = WATCH_QUIET[cname]&.include?(name)
+    return unless quiet || WATCH_LOUD[cname]&.include?(name)
+    @watch_busy = true
+    @watch_n += 1
+    orig = :"nx_watch_#{name}_#{@watch_n}"
+    was_private = mod.private_method_defined?(name)
+    mod.send(:alias_method, orig, name)
+    label = "#{cname}##{name}"
+    mod.send(:define_method, name) do |*a, &b|
+      NXTrace.log("enter #{label}") unless quiet
+      state = :unwound
+      begin
+        r = send(orig, *a, &b)
+        state = :returned
+        r
+      rescue Exception => e
+        state = e
+        raise
+      ensure
+        if state == :unwound
+          NXTrace.log("leave #{label}: unwound without exception (throw, break or engine); from " + (::Thread.current.backtrace || [])[2, 8].to_a.join(" < ")[0, 800])
+        elsif !quiet
+          NXTrace.log("leave #{label}: #{state == :returned ? 'returned' : "#{state.class}: #{state.message.to_s[0, 200]}"}")
+        end
+      end
+    end
+    mod.send(:private, name) if was_private
+    NXTrace.log("watching #{label}")
+  rescue Exception => e
+    NXTrace.log("watch #{cname}##{name} failed: #{e.class}: #{e.message}")
+  ensure
+    @watch_busy = false
+  end
+end
+class Module
+  alias_method :nx_trace_method_added, :method_added
+  private :nx_trace_method_added
+  def method_added(name)
+    nx_trace_method_added(name)
+    NXTrace.maybe_watch(self, name)
+  end
+  private :method_added
+end
+
 # Every exception raised, rescued or not: the engine ends the game quietly
 # on SystemExit, and a game can rescue an error and stop its main loop.
 # Each class and place is logged once, SystemExit always with its backtrace.
