@@ -2,6 +2,15 @@
 # "frontend_trace = on". Logs what the game does to sdmc:/mkxp/mkxp.log, to
 # find where a crash happens. Never raises into the game.
 module NXTrace
+  # Games may redefine Kernel#caller (Xenoverse does): keep the original.
+  CALLER = ::Kernel.instance_method(:caller)
+
+  def self.where(obj)
+    CALLER.bind(obj).call(3, 3)
+  rescue Exception
+    []
+  end
+
   def self.log(s)
     $stdout.puts("[trace] f#{Graphics.frame_count rescue '?'} #{s}")
     $stdout.flush
@@ -48,7 +57,7 @@ module Graphics
     def update(*a)
       @nx_trace_n = (@nx_trace_n || 0) + 1
       if @nx_trace_n % 20 == 0
-        NXTrace.log("at " + (caller(1, 3) || []).join(" < ")[0, 300])
+        NXTrace.log("at " + NXTrace.where(self).join(" < ")[0, 300])
       end
       nx_trace_update(*a)
     end

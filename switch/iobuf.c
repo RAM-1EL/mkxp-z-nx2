@@ -5,8 +5,12 @@
  * reader asks for a few bytes at a time, and on the Switch every read() is
  * a request to the filesystem service: Xenoverse did 540,000 reads of 330
  * bytes on average at startup, 20 s in all. Here the linker sends the core's
- * open, read, lseek and close calls (-Wl,--wrap=...) through a 64 KB buffer
- * per read-only file descriptor. Files opened for writing are not touched.
+ * open, read, lseek and close calls (-Wl,--wrap=...) through a buffer per
+ * read-only file descriptor. Files opened for writing are not touched.
+ *
+ * The buffer adapts: a read after a jump fills 4 KB, each fill that follows
+ * the previous one doubles, up to 256 KB. A fixed 64 KB buffer read 1.3 GB
+ * at Xenoverse's startup, as the zip reader jumps around a lot.
  *
  * It also counts the real reads for the frontend's log.
  */
@@ -23,7 +27,8 @@
 
 #include "iobuf.h"
 
-#define IOBUF_SIZE (64 * 1024)
+#define IOBUF_MIN (4 * 1024)
+#define IOBUF_SIZE (256 * 1024)
 #define IOBUF_MAX_FD 1024
 
 int __real_open(const char *path, int flags, ...);
@@ -37,6 +42,7 @@ struct iobuf {
     char *data;
     off_t data_off;  /* file offset of data[0] */
     size_t data_len; /* valid bytes in data */
+    size_t fill;     /* size of the next fill if it follows the previous one */
     off_t pos;       /* the caller's file offset */
     off_t kpos;      /* the descriptor's real offset */
 };
@@ -102,6 +108,7 @@ int __wrap_open(const char *path, int flags, ...) {
         b->on = b->data != NULL;
         b->data_off = 0;
         b->data_len = 0;
+        b->fill = IOBUF_MIN;
         b->pos = b->kpos = 0;
         pthread_mutex_unlock(&b->lock);
     }
@@ -128,7 +135,11 @@ ssize_t __wrap_read(int fd, void *buf, size_t n) {
             err = -1;
             break;
         }
-        if (n - done >= IOBUF_SIZE) {
+        /* Sequential reading doubles the fill, a jump starts again small. */
+        bool follows = b->data_len > 0 && b->pos == b->data_off + (off_t)b->data_len;
+        size_t fill = follows ? b->fill * 2 : IOBUF_MIN;
+        if (fill > IOBUF_SIZE) fill = IOBUF_SIZE;
+        if (n - done >= fill) {
             /* Large reads go straight to the caller's memory. */
             ssize_t r = counted_read(fd, out + done, n - done);
             if (r <= 0) {
@@ -140,7 +151,8 @@ ssize_t __wrap_read(int fd, void *buf, size_t n) {
             b->kpos = b->pos;
             continue;
         }
-        ssize_t r = counted_read(fd, b->data, IOBUF_SIZE);
+        ssize_t r = counted_read(fd, b->data, fill);
+        b->fill = fill;
         if (r <= 0) {
             b->data_len = 0;
             err = r;
