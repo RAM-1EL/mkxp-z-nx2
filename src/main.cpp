@@ -126,8 +126,9 @@ static SDL_GLContext initGL(SDL_Window *win, Config &conf,
 #ifdef __SWITCH__
 extern "C" void *__aarch64_read_tp(void);
 extern "C" void nx_mark(const char *what);
-extern "C" unsigned char nx_compat_rb[];  /* switch/nx_compat.rb */
-extern "C" unsigned int nx_compat_rb_len;
+/* Preload scripts embedded by switch/native/Makefile. */
+extern "C" unsigned char nx_compat_rb[], win32_wrap_rb[], kgl2_wrap_rb[];
+extern "C" unsigned int nx_compat_rb_len, win32_wrap_rb_len, kgl2_wrap_rb_len;
 #endif
 
 int rgssThreadFun(void *userdata) {
@@ -318,14 +319,23 @@ int main(int argc, char *argv[]) {
     Config conf;
     conf.read(argc, argv);
 #ifdef __SWITCH__
-    /* switch/nx_compat.rb (Ruby 1.8 fixes, shared with the libretro build)
-     * runs before the game's scripts. */
+    /* Run before the game's scripts: switch/nx_compat.rb (Ruby 1.8 fixes,
+     * shared with the libretro build), then win32_wrap.rb and kgl2_wrap.rb
+     * from scripts/preload, which the libretro core enables by default
+     * (win32_wrap.rb stands in for the Win32API calls games make). */
     {
-        const char *path = "sdmc:/mkxp/native/nx_compat.rb";
-        if (FILE *f = fopen(path, "wb")) {
-            fwrite(nx_compat_rb, 1, nx_compat_rb_len, f);
-            fclose(f);
-            conf.preloadScripts.insert(conf.preloadScripts.begin(), path);
+        struct { const char *path; const unsigned char *data; unsigned int len; } pre[] = {
+            {"sdmc:/mkxp/native/nx_compat.rb", nx_compat_rb, nx_compat_rb_len},
+            {"sdmc:/mkxp/native/win32_wrap.rb", win32_wrap_rb, win32_wrap_rb_len},
+            {"sdmc:/mkxp/native/kgl2_wrap.rb", kgl2_wrap_rb, kgl2_wrap_rb_len},
+        };
+        size_t at = 0;
+        for (auto &p : pre) {
+            if (FILE *f = fopen(p.path, "wb")) {
+                fwrite(p.data, 1, p.len, f);
+                fclose(f);
+                conf.preloadScripts.insert(conf.preloadScripts.begin() + at++, p.path);
+            }
         }
     }
 #endif

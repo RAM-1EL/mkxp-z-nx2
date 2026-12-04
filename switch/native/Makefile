@@ -21,7 +21,7 @@ BUILD		:=	build
 ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
 LDFLAGS	=	-specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map -Wl,--gc-sections \
 		-Wl,--wrap=open -Wl,--wrap=read -Wl,--wrap=lseek -Wl,--wrap=close
-GLUE	:=	$(BUILD)/nx_glue.o $(BUILD)/nx_gamefs.o $(BUILD)/iobuf.o $(BUILD)/nx_compat_rb.o
+GLUE	:=	$(BUILD)/nx_glue.o $(BUILD)/nx_gamefs.o $(BUILD)/iobuf.o $(BUILD)/nx_preload_rb.o
 GLUE_CFLAGS	:=	-g -O2 -Wall $(ARCH) -D__SWITCH__ -I$(LIBNX)/include -I$(TOPDIR)/../../subprojects/libretro-common/include \
 		-I$(TOPDIR)/../../subprojects/physfs/src -I$(TOPDIR)/..
 
@@ -48,11 +48,13 @@ $(BUILD):
 $(BUILD)/%.o: %.c | $(BUILD)
 	$(CC) $(GLUE_CFLAGS) -c $< -o $@
 
-# nx_compat.rb (Ruby 1.8 fixes, shared with the libretro build) as C data.
-$(BUILD)/nx_compat_rb.c: ../nx_compat.rb | $(BUILD)
-	cd .. && xxd -i nx_compat.rb > $(abspath $@)
+# Preload scripts as C data: nx_compat.rb (Ruby 1.8 fixes, shared with the
+# libretro build) and the two the libretro core enables by default.
+PRELOAD_DIR	:=	$(TOPDIR)/../../scripts/preload
+$(BUILD)/nx_preload_rb.c: ../nx_compat.rb $(PRELOAD_DIR)/win32_wrap.rb $(PRELOAD_DIR)/kgl2_wrap.rb | $(BUILD)
+	(cd .. && xxd -i nx_compat.rb; cd $(PRELOAD_DIR) && xxd -i win32_wrap.rb && xxd -i kgl2_wrap.rb) > $(abspath $@)
 
-$(BUILD)/nx_compat_rb.o: $(BUILD)/nx_compat_rb.c
+$(BUILD)/nx_preload_rb.o: $(BUILD)/nx_preload_rb.c
 	$(CC) $(GLUE_CFLAGS) -c $< -o $@
 
 $(BUILD)/iobuf.o: ../iobuf.c ../iobuf.h | $(BUILD)
