@@ -20,6 +20,8 @@ lib() {
 			-Dmri_includes="$RUBY_NX/include" -Dmri_libpath="$RUBY_NX/lib" -Dmri_library=ruby-nx \
 			2>&1 | tail -40
 	fi
+	# main.cpp holds the build stamp written to the log.
+	touch "$HERE/../../src/main.cpp"
 	ninja -C "$OUT" -j"$(nproc)"
 }
 
