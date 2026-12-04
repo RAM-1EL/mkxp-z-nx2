@@ -165,6 +165,41 @@ begin
 rescue Exception => e
   NXTrace.log("trace_var failed: #{e.class}")
 end
+# Every exception raised, rescued or not: the engine ends the game quietly
+# on SystemExit, and a game can rescue an error and stop its main loop.
+# Each class and place is logged once, SystemExit always with its backtrace.
+begin
+  nx_raise_seen = {}
+  nx_raise_count = 0
+  TracePoint.new(:raise) do |tp|
+    begin
+      e = tp.raised_exception
+      key = "#{e.class}@#{tp.path}:#{tp.lineno}"
+      full = e.is_a?(SystemExit) || e.is_a?(SignalException)
+      next if !full && (nx_raise_seen[key] || nx_raise_count >= 400)
+      nx_raise_seen[key] = true
+      nx_raise_count += 1
+      bt = full ? " backtrace: " + (e.backtrace || []).first(12).join(" < ")[0, 1500] : ""
+      NXTrace.log("raise #{e.class}: #{e.message.to_s[0, 200]} at #{tp.path}:#{tp.lineno}#{bt}")
+    rescue Exception
+    end
+  end.enable
+rescue Exception => e
+  NXTrace.log("raise trace failed: #{e.class}")
+end
+module Process
+  class << self
+    %i[exit exit! abort].each do |m|
+      orig = "nx_trace_#{m}"
+      next if method_defined?(orig) || !method_defined?(m)
+      alias_method orig, m
+      define_method(m) do |*a|
+        NXTrace.log("Process.#{m}(#{NXTrace.args(a)}) called from " + (::Thread.current.backtrace || [])[1, 6].to_a.join(" < ")[0, 500])
+        send(orig, *a)
+      end
+    end
+  end
+end
 at_exit { NXTrace.log("game ending: #{$!.nil? ? 'no exception' : "#{$!.class}: #{$!.message}"[0, 300]}") }
 
 # Each font name the game asks for, once, and whether the engine has it
