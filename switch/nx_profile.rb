@@ -122,7 +122,8 @@ module NXProfile
     y = pl.y
     data = m.data
     tt = m.instance_variable_get(:@terrain_tags)
-    orig = pl.class.instance_methods.grep(/\Anx_profile_bush_depth_/).min
+    # The last alias made is the outermost definition (Game_Player's).
+    orig = pl.class.instance_methods.grep(/\Anx_profile_bush_depth_/).max_by { |s| s.to_s[/\d+\z/].to_i }
     parts = {
       "clock" => -> { now },
       "profiler enter+leave" => -> { enter("bench"); leave },
