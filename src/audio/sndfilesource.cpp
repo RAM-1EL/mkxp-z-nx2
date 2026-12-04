@@ -123,7 +123,9 @@ struct SndfileSource : ALDataSource
 #ifdef MKXPZ_RETRO
 	      handle(sfvirtual, ops.get()),
 #else
-	      handle(sfvirtual, &ops),
+	      /* Our own copy (src): the caller's ops is gone once openRead
+	       * returns, while the stream thread keeps reading. */
+	      handle(sfvirtual, &src),
 #endif // MKXPZ_RETRO
 	      currentFrame(0),
 	      looped(looped)
