@@ -1202,6 +1202,10 @@ static void showExc(VALUE exc, const BacktraceData &btData) {
     showMsg(ms);
 }
 
+#ifdef __SWITCH__
+extern "C" void nx_mark(const char *what);
+#endif
+
 static void mriBindingExecute() {
     Config &conf = shState->rtData().config;
     
@@ -1211,10 +1215,16 @@ static void mriBindingExecute() {
      * stdio streams on some platforms (eg. Windows) */
     int argc = 0;
     char **argv = 0;
+#ifdef __SWITCH__
+    nx_mark("ruby_sysinit");
+#endif
     ruby_sysinit(&argc, &argv);
     
     RUBY_INIT_STACK;
     ruby_init();
+#ifdef __SWITCH__
+    nx_mark("ruby_init done");
+#endif
     
     std::vector<const char*> rubyArgsC{"mkxp-z"};
     rubyArgsC.push_back("-e ");
@@ -1251,6 +1261,9 @@ static void mriBindingExecute() {
         node = ruby_options(rubyArgsC.size(), const_cast<char**>(rubyArgsC.data()));
     }
     
+#ifdef __SWITCH__
+    nx_mark("ruby_options done");
+#endif
     int state;
     bool valid = ruby_executable_node(node, &state);
     if (valid)
@@ -1324,6 +1337,9 @@ static void mriBindingExecute() {
     BacktraceData btData;
     
     mriBindingInit();
+#ifdef __SWITCH__
+    nx_mark("binding init done, running scripts");
+#endif
     
     std::string &customScript = conf.customScript;
     if (!customScript.empty())

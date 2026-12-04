@@ -19,3 +19,15 @@ static void nx_log_printf(enum retro_log_level level, const char *fmt, ...)
 }
 
 retro_log_printf_t mkxp_retro_log_printf = nx_log_printf;
+
+/* Progress marks in mkxp-err.log (kaiHEN shows only a generic crash screen),
+ * with the calling thread's stack. */
+#include <switch.h>
+void nx_mark(const char *what)
+{
+	Thread *t = threadGetSelf();
+	char here;
+	fprintf(stderr, "[nx] %s (thread stack %zu KB, %zu KB used)\n", what,
+	        t ? t->stack_sz / 1024 : 0,
+	        t ? ((size_t)((char *)t->stack_mirror + t->stack_sz - &here)) / 1024 : 0);
+}

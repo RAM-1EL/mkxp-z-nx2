@@ -125,6 +125,7 @@ static SDL_GLContext initGL(SDL_Window *win, Config &conf,
 
 #ifdef __SWITCH__
 extern "C" void *__aarch64_read_tp(void);
+extern "C" void nx_mark(const char *what);
 #endif
 
 int rgssThreadFun(void *userdata) {
@@ -171,8 +172,14 @@ int rgssThreadFun(void *userdata) {
 
   alcMakeContextCurrent(alcCtx);
 
+#ifdef __SWITCH__
+  nx_mark("rgss thread: AL context ready");
+#endif
   Exception exc;
   SharedState::initInstance(exc, threadData);
+#ifdef __SWITCH__
+  nx_mark(exc.is_error() ? "shared state failed" : "shared state ready");
+#endif
   if (exc.is_error()) {
     rgssThreadError(threadData, exc.msg);
     alcDestroyContext(alcCtx);
