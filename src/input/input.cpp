@@ -1476,6 +1476,126 @@ int Input::getControllerPowerLevel()
     return SDL_JoystickCurrentPowerLevel(js);
 }
 
+#ifdef __SWITCH__
+/* Switch: text entry through the system keyboard (swkbd applet) instead of
+ * SDL's text input. Games written for a PC keyboard (Essentials) may set
+ * Input.text_input = true on every frame: SDL relaunched its keyboard each
+ * time (it blinked), and they confirm with Enter. Here the keyboard opens
+ * once per entry, blocking the game thread; the text is handed to
+ * Input.gets one character per call (so the game's length limit applies),
+ * then Enter is pressed (Escape when cancelled). If the game still asks for
+ * text 1.5 s after the keyboard closed (an empty name refused), it opens
+ * again. */
+#include <switch.h>
+#include <SDL_events.h>
+#include <SDL_timer.h>
+#include "debugwriter.h"
+
+static bool nxTextMode;
+static bool nxKbdShown;
+static Uint32 nxLastAsk, nxKbdClosed;
+static std::string nxPending;
+static SDL_Scancode nxKeyAfter = SDL_SCANCODE_UNKNOWN;
+
+static Uint32 nxKeyUp(Uint32, void *sc)
+{
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_KEYUP;
+    e.key.state = SDL_RELEASED;
+    e.key.keysym.scancode = (SDL_Scancode)(intptr_t)sc;
+    e.key.keysym.sym = SDL_GetKeyFromScancode(e.key.keysym.scancode);
+    SDL_PushEvent(&e);
+    return 0;
+}
+
+static void nxPressKey(SDL_Scancode sc)
+{
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_KEYDOWN;
+    e.key.state = SDL_PRESSED;
+    e.key.keysym.scancode = sc;
+    e.key.keysym.sym = SDL_GetKeyFromScancode(sc);
+    SDL_PushEvent(&e);
+    /* Held for a few frames, so Input.update sees it */
+    SDL_AddTimer(150, nxKeyUp, (void *)(intptr_t)sc);
+}
+
+static void nxShowKeyboard()
+{
+    char out[256] = {0};
+    SwkbdConfig kbd;
+    Result rc = swkbdCreate(&kbd, 0);
+    if (R_SUCCEEDED(rc)) {
+        swkbdConfigMakePresetDefault(&kbd);
+        swkbdConfigSetStringLenMax(&kbd, 32);
+        rc = swkbdShow(&kbd, out, sizeof(out));
+        swkbdClose(&kbd);
+    }
+    if (R_SUCCEEDED(rc)) {
+        Debug() << "[swkbd] text entered:" << out;
+        nxPending = out;
+        nxKeyAfter = SDL_SCANCODE_RETURN;
+    } else if (rc == MAKERESULT(Module_Libnx, LibnxError_LibAppletBadExit)) {
+        Debug() << "[swkbd] cancelled";
+        nxPending.clear();
+        nxKeyAfter = SDL_SCANCODE_ESCAPE;
+    } else {
+        /* The keyboard could not open: a default name keeps the game going */
+        Debug() << "[swkbd] failed, rc" << (unsigned)rc << "- entering \"Player\"";
+        nxPending = "Player";
+        nxKeyAfter = SDL_SCANCODE_RETURN;
+    }
+    if (nxPending.empty() && nxKeyAfter != SDL_SCANCODE_UNKNOWN) {
+        nxPressKey(nxKeyAfter);
+        nxKeyAfter = SDL_SCANCODE_UNKNOWN;
+    }
+}
+
+bool Input::getTextInputMode()
+{
+    return nxTextMode;
+}
+
+void Input::setTextInputMode(bool mode)
+{
+    Uint32 now = SDL_GetTicks();
+    if (!mode) {
+        nxTextMode = false;
+        nxKbdShown = false;
+        return;
+    }
+    /* A new entry: not in text mode, or not asked for a while */
+    if (!nxTextMode || now - nxLastAsk > 500)
+        nxKbdShown = false;
+    nxTextMode = true;
+    nxLastAsk = now;
+    if (nxKbdShown && (!nxPending.empty() || now - nxKbdClosed < 1500))
+        return;
+    nxKbdShown = true;
+    nxShowKeyboard();
+    nxKbdClosed = nxLastAsk = SDL_GetTicks();
+}
+
+const char *Input::getText()
+{
+    /* Called by Input.gets with the text lock held: one character per call */
+    std::string &buf = shState->eThread().textInputBuffer;
+    if (!nxPending.empty()) {
+        size_t n = 1;
+        while (n < nxPending.size() && ((unsigned char)nxPending[n] & 0xC0) == 0x80)
+            n++;
+        buf.append(nxPending, 0, n);
+        nxPending.erase(0, n);
+        if (nxPending.empty() && nxKeyAfter != SDL_SCANCODE_UNKNOWN) {
+            nxPressKey(nxKeyAfter);
+            nxKeyAfter = SDL_SCANCODE_UNKNOWN;
+        }
+    }
+    return buf.c_str();
+}
+#else
 bool Input::getTextInputMode()
 {
     return (SDL_IsTextInputActive() == SDL_TRUE);
@@ -1490,6 +1610,7 @@ const char *Input::getText()
 {
     return shState->eThread().textInputBuffer.c_str();
 }
+#endif /* __SWITCH__ */
 
 void Input::clearText()
 {
