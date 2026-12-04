@@ -30,6 +30,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 
 #include "libretro.h"
 
@@ -609,6 +610,9 @@ static bool environment(unsigned cmd, void *data) {
     case RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK:
         frame_time_cb = *(const struct retro_frame_time_callback *)data;
         frame_time_cb_set = frame_time_cb.callback != NULL;
+        /* The core sets this again when the game changes Graphics.frame_rate. */
+        if (frame_time_cb.reference > 0)
+            fe_log("game frame rate: %.1f fps\n", 1000000.0 / frame_time_cb.reference);
         return true;
     case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
         av_info = *(const struct retro_system_av_info *)data;
@@ -644,9 +648,26 @@ static bool environment(unsigned cmd, void *data) {
     }
 }
 
+/* Frames the game really drew (the others are dupes), for the log. */
+static unsigned new_frames;
+
+/* Time spent reading files (PhysFS reads the SD card with read()), for the
+ * log. The audio thread reads too, hence the atomics. */
+ssize_t __real_read(int fd, void *buf, size_t n);
+static Uint64 io_reads, io_bytes, io_ticks;
+ssize_t __wrap_read(int fd, void *buf, size_t n) {
+    u64 t0 = armGetSystemTick();
+    ssize_t r = __real_read(fd, buf, n);
+    __atomic_fetch_add(&io_ticks, armGetSystemTick() - t0, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&io_reads, 1, __ATOMIC_RELAXED);
+    if (r > 0) __atomic_fetch_add(&io_bytes, (Uint64)r, __ATOMIC_RELAXED);
+    return r;
+}
+
 static void video_refresh(const void *data, unsigned width, unsigned height, size_t pitch) {
     (void)pitch;
     if (data == RETRO_HW_FRAME_BUFFER_VALID) {
+        new_frames++;
         last_frame_w = width;
         last_frame_h = height;
         have_frame = true;
@@ -1147,12 +1168,17 @@ static void run_game(const struct game *g) {
              * where the time goes (core = retro_run, Ruby + rendering). */
             double ms = 1000.0 / freq, secs = (double)(t3 - win_start) / freq;
             fe_log("frame %lu, %s: %.1f fps; per frame core %.1f ms (max %.1f), gpu %.1f ms, draw %.1f ms, "
-                   "swap %.1f ms; %u late; audio queued %u ms; memory %llu/%llu MB\n",
+                   "swap %.1f ms; %u late; audio queued %u ms; memory %llu/%llu MB; game drew %u frames; "
+                   "file reads %llu (%llu KB, %.0f ms)\n",
                    frames, have_frame ? "game drawing" : "no game frame yet", 300 / secs, t_run * ms / 300,
                    t_max * ms, gpu_samples ? t_gpu * ms / gpu_samples : 0.0, t_draw * ms / 300,
                    t_swap * ms / 300, late_frames,
                    audio_dev ? SDL_GetQueuedAudioSize(audio_dev) * 1000u / (Uint32)(audio_rate * 4) : 0u,
-                   (unsigned long long)(mem_used() >> 20), (unsigned long long)(mem_total() >> 20));
+                   (unsigned long long)(mem_used() >> 20), (unsigned long long)(mem_total() >> 20), new_frames,
+                   (unsigned long long)__atomic_exchange_n(&io_reads, 0, __ATOMIC_RELAXED),
+                   (unsigned long long)(__atomic_exchange_n(&io_bytes, 0, __ATOMIC_RELAXED) >> 10),
+                   armTicksToNs(__atomic_exchange_n(&io_ticks, 0, __ATOMIC_RELAXED)) / 1e6);
+            new_frames = 0;
             t_run = t_draw = t_swap = t_max = t_gpu = 0;
             gpu_samples = late_frames = 0;
             win_start = t3;

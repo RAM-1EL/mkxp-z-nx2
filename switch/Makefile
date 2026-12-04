@@ -23,7 +23,7 @@ ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
 CFLAGS	:=	-g -Wall -O2 -ffunction-sections -fdata-sections $(ARCH) $(CPPFLAGS) \
 		-I$(LIBRETRO_H) -I$(PORTLIBS)/include -I$(LIBNX)/include
 LDFLAGS	=	-specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map -Wl,--gc-sections \
-		-Wl,--wrap=abort
+		-Wl,--wrap=abort -Wl,--wrap=read
 
 LIBS	:=	-Wl,--whole-archive $(CORE_LIB) -Wl,--no-whole-archive \
 		$(OVERLAY_LIBPATHS) -L$(PORTLIBS)/lib -L$(LIBNX)/lib \
