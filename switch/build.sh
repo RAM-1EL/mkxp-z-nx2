@@ -39,6 +39,17 @@ stage1() {
 
 stage2() {
 	cd "$REPO"
+	# Our PhysFS patches (switch/patches/physfs-*.patch) go on top of the
+	# subproject meson downloaded and patched; build once first if it is missing.
+	if [ -d subprojects/physfs/src ]; then
+		for p in "$HERE"/patches/physfs-*.patch; do
+			if (cd subprojects/physfs && git apply --reverse --check "$p" 2>/dev/null); then
+				continue
+			fi
+			(cd subprojects/physfs && git apply "$p")
+			echo "applied $(basename "$p")"
+		done
+	fi
 	if [ ! -f build-switch2/build.ninja ]; then
 		meson setup build-switch2 --cross-file switch/meson-switch2.txt \
 			-Dlibretro=true -Dlibretro_save_states=true -Demscripten_threaded=false \
