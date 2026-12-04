@@ -62,6 +62,29 @@ module NXTrace
   ENGINE = %w[Bitmap Sprite Viewport Plane Window Tilemap Graphics Audio Font Table].freeze
   @detail = nil
 
+  def self.detail?
+    !@detail.nil?
+  end
+
+  # In detailed mode, the arguments of the font and text calls too.
+  def self.wrap_detail_args
+    [[::Font, %i[name= size= bold= italic= outline= shadow=]], [::Bitmap, %i[text_size draw_text]]].each do |cls, names|
+      names.each do |m|
+        next unless cls.method_defined?(m)
+        orig = "nx_trace_d_#{m}"
+        next if cls.method_defined?(orig)
+        cls.send(:alias_method, orig, m)
+        label = cls.name
+        cls.send(:define_method, m) do |*a, &b|
+          NXTrace.log("#{label}##{m}(#{NXTrace.args(a)})") if NXTrace.detail?
+          send(orig, *a, &b)
+        end
+      end
+    end
+  rescue Exception => e
+    log("wrap_detail_args failed: #{e.class} #{e.message}")
+  end
+
   def self.maybe_detail(name)
     after = defined?(::NX_TRACE_AFTER) ? ::NX_TRACE_AFTER : ""
     return if @detail || after.empty? || !name.is_a?(String) || !name.include?(after)
@@ -73,6 +96,7 @@ module NXTrace
       log("call #{oname}.#{tp.method_id}") if ENGINE.include?(oname)
     end
     @detail.enable
+    wrap_detail_args
   rescue Exception => e
     log("detailed trace failed: #{e.class} #{e.message}")
   end
@@ -81,9 +105,16 @@ end
 class Bitmap
   alias_method :nx_trace_initialize, :initialize
   def initialize(*a)
-    NXTrace.log("Bitmap.new(#{NXTrace.args(a)})" + (a[0].is_a?(String) ? " " + NXTrace.file_info(a[0]) : ""))
+    info = a[0].is_a?(String) ? " " + NXTrace.file_info(a[0]) : ""
+    NXTrace.log("Bitmap.new(#{NXTrace.args(a)})" + info)
     NXTrace.maybe_detail(a[0])
-    nx_trace_initialize(*a)
+    t = Process.clock_gettime(Process::CLOCK_MONOTONIC) rescue nil
+    r = nx_trace_initialize(*a)
+    if t && a[0].is_a?(String)
+      ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t) * 1000).round(1)
+      NXTrace.log("  loaded in #{ms} ms") if ms >= 5
+    end
+    r
   end
 end
 
@@ -104,3 +135,9 @@ module Graphics
 end
 
 NXTrace.log("trace on")
+begin
+  fonts = Dir.glob("Fonts/*").map { |f| "#{File.basename(f)} (#{File.size(f)})" }
+  NXTrace.log("game fonts: #{fonts.empty? ? 'none' : fonts.join(', ')}; default #{Font.default_name.inspect rescue '?'} size #{Font.default_size rescue '?'}")
+rescue Exception => e
+  NXTrace.log("font list failed: #{e.class}")
+end
