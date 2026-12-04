@@ -114,10 +114,46 @@ class Bitmap
   end
 end
 
+# Microbenchmark, once at the first frame: what a plain Ruby call and an
+# engine call (from the Ruby sandbox into the C++ engine) cost, in us.
+module NXProfile
+  class Bench
+    def m(a) a end
+  end
+
+  def self.bench
+    n = 20000
+    t = Table.new(10, 10, 3)
+    o = Bench.new
+    r = Rect.new(0, 0, 1, 1)
+    tests = {
+      "loop" => -> { i = 0; while i < n; i += 1; end },
+      "ruby call" => -> { i = 0; while i < n; o.m(i); i += 1; end },
+      "array[]" => -> { a = [1, 2, 3]; i = 0; while i < n; a[1]; i += 1; end },
+      "Table#xsize" => -> { i = 0; while i < n; t.xsize; i += 1; end },
+      "Table#[x,y,z]" => -> { i = 0; while i < n; t[1, 2, 0]; i += 1; end },
+      "Rect#x" => -> { i = 0; while i < n; r.x; i += 1; end },
+      "Rect#x=" => -> { i = 0; while i < n; r.x = i; i += 1; end },
+    }
+    res = tests.map do |k, f|
+      t0 = now
+      f.call
+      format("%s %.2f", k, (now - t0) * 1e6 / n)
+    end
+    log("bench, us per iteration: " + res.join(", "))
+  rescue Exception => e
+    log("bench failed: #{e.class}: #{e.message}")
+  end
+end
+
 module Graphics
   class << self
     alias_method :nx_profile_update, :update
     def update(*a)
+      unless $nx_profile_benched
+        $nx_profile_benched = true
+        NXProfile.bench
+      end
       NXProfile.frame
       NXProfile.enter("Graphics.update")
       begin
