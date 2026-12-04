@@ -55,10 +55,61 @@ module NXProfile
     top = @stats.sort_by { |_, v| -v[1] }.first(22)
     lines = top.map { |k, v| format("%s self %.2f incl %.2f ms, %.1f calls", k, v[1] * 1000.0 / @frames, v[2] * 1000.0 / @frames, v[0].to_f / @frames) }
     log("per frame over #{@frames} frames: " + lines.join("; "))
+    gc_report
+    game_bench
     @stats.clear
     @frames = 0
   rescue Exception => e
     log("report failed: #{e.class}")
+  end
+
+  # Ruby's garbage collector over the last report: runs (minor/major) and
+  # time per frame, and the live heap.
+  @gc_last = nil
+  def self.gc_report
+    st = GC.stat
+    cur = [st[:count], st[:minor_gc_count], st[:major_gc_count], st[:time] || 0]
+    if @gc_last
+      d = cur.zip(@gc_last).map { |a, b| a - b }
+      log(format("gc per frame: %.2f runs (%d minor, %d major in %d frames), %.2f ms; heap %d live slots, %d pages, %d MB malloc",
+                 d[0].to_f / REPORT_EVERY, d[1], d[2], REPORT_EVERY, d[3].to_f / REPORT_EVERY,
+                 st[:heap_live_slots], st[:heap_allocated_pages], (st[:malloc_increase_bytes] || 0) >> 20))
+    end
+    @gc_last = cur
+  rescue Exception => e
+    log("gc report failed: #{e.class}: #{e.message}")
+  end
+
+  # The game's own bush_depth, called 500 times with and without the GC.
+  def self.game_bench
+    pl = $game_player
+    return unless pl && $game_map
+    n = 500
+    res = []
+    [false, true].each do |off|
+      GC.disable if off
+      begin
+        t0 = now
+        i = 0
+        while i < n
+          pl.bush_depth
+          i += 1
+        end
+        res << (now - t0) * 1e6 / n
+      ensure
+        GC.enable if off
+      end
+    end
+    t0 = now
+    GC.start(full_mark: false)
+    minor = (now - t0) * 1e3
+    t0 = now
+    GC.start
+    major = (now - t0) * 1e3
+    log(format("game bench: $game_player.bush_depth %.1f us with GC, %.1f us without; one minor GC %.1f ms, one major GC %.1f ms",
+               res[0], res[1], minor, major))
+  rescue Exception => e
+    log("game bench failed: #{e.class}: #{e.message}")
   end
 
   def self.added(mod, name)
