@@ -23,7 +23,8 @@ ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
 CFLAGS	:=	-g -Wall -O2 -ffunction-sections -fdata-sections $(ARCH) $(CPPFLAGS) \
 		-I$(LIBRETRO_H) -I$(PORTLIBS)/include -I$(LIBNX)/include
 LDFLAGS	=	-specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map -Wl,--gc-sections \
-		-Wl,--wrap=abort -Wl,--wrap=read
+		-Wl,--wrap=abort \
+		-Wl,--wrap=open -Wl,--wrap=read -Wl,--wrap=lseek -Wl,--wrap=close
 
 LIBS	:=	-Wl,--whole-archive $(CORE_LIB) -Wl,--no-whole-archive \
 		$(OVERLAY_LIBPATHS) -L$(PORTLIBS)/lib -L$(LIBNX)/lib \
@@ -38,11 +39,14 @@ all: $(TARGET).nro
 $(BUILD):
 	@mkdir -p $@
 
-$(BUILD)/frontend.o: frontend.c | $(BUILD)
+$(BUILD)/frontend.o: frontend.c iobuf.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(TARGET).elf: $(BUILD)/frontend.o $(CORE_LIB)
-	$(CXX) $(LDFLAGS) $(BUILD)/frontend.o $(LIBS) -o $@
+$(BUILD)/iobuf.o: iobuf.c iobuf.h | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(TARGET).elf: $(BUILD)/frontend.o $(BUILD)/iobuf.o $(CORE_LIB)
+	$(CXX) $(LDFLAGS) $(BUILD)/frontend.o $(BUILD)/iobuf.o $(LIBS) -o $@
 
 $(BUILD)/control.nacp: | $(BUILD)
 	nacptool --create "$(APP_TITLE)" "$(APP_AUTHOR)" "$(APP_VERSION)" $@

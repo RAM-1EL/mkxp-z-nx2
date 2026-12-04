@@ -33,6 +33,7 @@
 #include <sys/types.h>
 
 #include "libretro.h"
+#include "iobuf.h"
 
 #define ROOT_DIR "sdmc:/mkxp"
 #define GAMES_DIR ROOT_DIR "/games"
@@ -651,19 +652,6 @@ static bool environment(unsigned cmd, void *data) {
 /* Frames the game really drew (the others are dupes), for the log. */
 static unsigned new_frames;
 
-/* Time spent reading files (PhysFS reads the SD card with read()), for the
- * log. The audio thread reads too, hence the atomics. */
-ssize_t __real_read(int fd, void *buf, size_t n);
-static Uint64 io_reads, io_bytes, io_ticks;
-ssize_t __wrap_read(int fd, void *buf, size_t n) {
-    u64 t0 = armGetSystemTick();
-    ssize_t r = __real_read(fd, buf, n);
-    __atomic_fetch_add(&io_ticks, armGetSystemTick() - t0, __ATOMIC_RELAXED);
-    __atomic_fetch_add(&io_reads, 1, __ATOMIC_RELAXED);
-    if (r > 0) __atomic_fetch_add(&io_bytes, (Uint64)r, __ATOMIC_RELAXED);
-    return r;
-}
-
 static void video_refresh(const void *data, unsigned width, unsigned height, size_t pitch) {
     (void)pitch;
     if (data == RETRO_HW_FRAME_BUFFER_VALID) {
@@ -1175,9 +1163,9 @@ static void run_game(const struct game *g) {
                    t_swap * ms / 300, late_frames,
                    audio_dev ? SDL_GetQueuedAudioSize(audio_dev) * 1000u / (Uint32)(audio_rate * 4) : 0u,
                    (unsigned long long)(mem_used() >> 20), (unsigned long long)(mem_total() >> 20), new_frames,
-                   (unsigned long long)__atomic_exchange_n(&io_reads, 0, __ATOMIC_RELAXED),
-                   (unsigned long long)(__atomic_exchange_n(&io_bytes, 0, __ATOMIC_RELAXED) >> 10),
-                   armTicksToNs(__atomic_exchange_n(&io_ticks, 0, __ATOMIC_RELAXED)) / 1e6);
+                   (unsigned long long)__atomic_exchange_n(&iobuf_reads, 0, __ATOMIC_RELAXED),
+                   (unsigned long long)(__atomic_exchange_n(&iobuf_bytes, 0, __ATOMIC_RELAXED) >> 10),
+                   armTicksToNs(__atomic_exchange_n(&iobuf_ticks, 0, __ATOMIC_RELAXED)) / 1e6);
             new_frames = 0;
             t_run = t_draw = t_swap = t_max = t_gpu = 0;
             gpu_samples = late_frames = 0;
@@ -1192,6 +1180,7 @@ static void run_game(const struct game *g) {
 }
 
 static int real_main(void) {
+    iobuf_clock = armGetSystemTick;
     mkdir(ROOT_DIR, 0777);
     mkdir(GAMES_DIR, 0777);
     mkdir(SYSTEM_DIR, 0777);
