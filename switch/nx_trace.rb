@@ -2,13 +2,28 @@
 # "frontend_trace = on". Logs what the game does to sdmc:/mkxp/mkxp.log, to
 # find where a crash happens. Never raises into the game.
 module NXTrace
-  # Games may redefine Kernel#caller (Xenoverse does): keep the original.
-  CALLER = ::Kernel.instance_method(:caller)
+  # Games may redefine Kernel#caller (Xenoverse does): use Thread#backtrace.
+  def self.where
+    (::Thread.current.backtrace || [])[3, 3] || []
+  rescue Exception => e
+    ["(#{e.class})"]
+  end
 
-  def self.where(obj)
-    CALLER.bind(obj).call(3, 3)
-  rescue Exception
-    []
+  # Size and first bytes of an image file, logged before it is decoded (a
+  # crash while decoding leaves nothing else). PNG: width, height, bit depth,
+  # color type and interlace from the IHDR chunk.
+  def self.file_info(name)
+    path = ["", ".png", ".gif", ".jpg", ".jpeg", ".bmp"].map { |e| name + e }.find { |p| File.file?(p) }
+    return "not found as a plain file" unless path
+    head = File.open(path, "rb") { |f| f.read(33) } || ""
+    info = "#{path} #{File.size(path)} bytes, head #{head[0, 8].unpack1('H*')}"
+    if head[1, 3] == "PNG" && head.size >= 29
+      w, h = head[16, 8].unpack("NN")
+      info += " PNG #{w}x#{h} depth #{head.getbyte(24)} color #{head.getbyte(25)} interlace #{head.getbyte(28)}"
+    end
+    info
+  rescue Exception => e
+    "file info failed: #{e.class}"
   end
 
   def self.log(s)
@@ -43,7 +58,7 @@ end
 class Bitmap
   alias_method :nx_trace_initialize, :initialize
   def initialize(*a)
-    NXTrace.log("Bitmap.new(#{NXTrace.args(a)})")
+    NXTrace.log("Bitmap.new(#{NXTrace.args(a)})" + (a[0].is_a?(String) ? " " + NXTrace.file_info(a[0]) : ""))
     nx_trace_initialize(*a)
   end
 end
@@ -57,7 +72,7 @@ module Graphics
     def update(*a)
       @nx_trace_n = (@nx_trace_n || 0) + 1
       if @nx_trace_n % 20 == 0
-        NXTrace.log("at " + NXTrace.where(self).join(" < ")[0, 300])
+        NXTrace.log("at " + NXTrace.where.join(" < ")[0, 300])
       end
       nx_trace_update(*a)
     end
