@@ -10,8 +10,17 @@ module NXCompat
   # Ruby 1.8 that is the byte as an Integer, in Ruby 3 a one-character String,
   # and fgetb/fgetw then fail ("comparison of String with 6 failed" when a
   # Pokémon is made). Bytes come back as Integers again.
+  @n = 0
+
+  def self.log(s)
+    $stdout.puts("[compat] #{s}")
+    $stdout.flush
+  rescue Exception
+  end
+
   def self.fix_getc(mod)
-    orig = :"nx_compat_getc_#{mod.object_id}_#{rand(1 << 30)}"
+    @n += 1
+    orig = :"nx_compat_getc_#{@n}"
     mod.send(:alias_method, orig, :getc)
     mod.send(:define_method, :getc) do |*a|
       c = send(orig, *a)
@@ -28,8 +37,9 @@ module NXCompat
     @busy = true
     begin
       fix.call(mod)
+      log("fixed #{mod.name}##{name}")
     rescue Exception => e
-      $stdout.puts("[compat] #{mod.name}##{name} not fixed: #{e.class}: #{e.message}")
+      log("#{mod.name}##{name} not fixed: #{e.class}: #{e.message}")
     ensure
       @busy = false
     end
@@ -45,3 +55,5 @@ class Module
   end
   private :method_added
 end
+
+NXCompat.log("loaded")
