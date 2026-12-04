@@ -39,8 +39,12 @@ all: $(TARGET).nro
 $(BUILD):
 	@mkdir -p $@
 
-$(BUILD)/frontend.o: frontend.c iobuf.h | $(BUILD)
-	$(CC) $(CFLAGS) -c $< -o $@
+# nx_trace.rb, the trace preload script, as a C array (frontend_trace = on).
+$(BUILD)/nx_trace_rb.h: nx_trace.rb | $(BUILD)
+	cd $(dir $<) && xxd -i $(notdir $<) > $(abspath $@)
+
+$(BUILD)/frontend.o: frontend.c iobuf.h $(BUILD)/nx_trace_rb.h | $(BUILD)
+	$(CC) $(CFLAGS) -I$(BUILD) -c $< -o $@
 
 $(BUILD)/iobuf.o: iobuf.c iobuf.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@

@@ -34,6 +34,7 @@
 
 #include "libretro.h"
 #include "iobuf.h"
+#include "nx_trace_rb.h" /* nx_trace_rb, nx_trace_rb_len */
 
 #define ROOT_DIR "sdmc:/mkxp"
 #define GAMES_DIR ROOT_DIR "/games"
@@ -118,6 +119,36 @@ static char *trim(char *s) {
 enum { VSYNC_ADAPTIVE, VSYNC_ON, VSYNC_OFF };
 static int vsync_mode = VSYNC_ADAPTIVE;
 static bool gpu_timing;
+static bool trace_on;
+
+/* frontend_trace = on: writes the trace preload script (switch/nx_trace.rb)
+ * where the core looks for user preloads, and enables it; its lines go to
+ * the log. Off: the script stays but is disabled. */
+#define TRACE_SCRIPT "nx_trace.rb"
+#define PRELOAD_DIR SYSTEM_DIR "/mkxp-z/Scripts/Preload"
+
+static void setup_trace(void) {
+    char key[64] = "mkxp-z_preload-";
+    static const char hex[] = "0123456789abcdef";
+    for (const char *c = TRACE_SCRIPT; *c; c++) {
+        size_t n = strlen(key);
+        key[n] = hex[(unsigned char)*c / 16];
+        key[n + 1] = hex[(unsigned char)*c % 16];
+        key[n + 2] = 0;
+    }
+    if (trace_on) {
+        mkdir(SYSTEM_DIR "/mkxp-z", 0777);
+        mkdir(SYSTEM_DIR "/mkxp-z/Scripts", 0777);
+        mkdir(PRELOAD_DIR, 0777);
+        FILE *f = fopen(PRELOAD_DIR "/" TRACE_SCRIPT, "wb");
+        if (f) {
+            fwrite(nx_trace_rb, 1, nx_trace_rb_len, f);
+            fclose(f);
+        }
+        fe_log("trace: on (%s)\n", f ? "script written" : "could not write the script");
+    }
+    option_set(key, trace_on ? "enabled" : "disabled", true);
+}
 
 static void load_option_overrides(void) {
     /* Our defaults, before the user's: skip drawing frames when the game
@@ -145,6 +176,10 @@ static void load_option_overrides(void) {
                           : !strcmp(value, "warn")  ? RETRO_LOG_WARN
                           : !strcmp(value, "error") ? RETRO_LOG_ERROR
                                                     : RETRO_LOG_INFO;
+            continue;
+        }
+        if (!strcmp(key, "frontend_trace")) {
+            trace_on = !strcmp(value, "on");
             continue;
         }
         if (!strcmp(key, "frontend_gpu_timing")) {
@@ -464,8 +499,38 @@ static uintptr_t get_current_framebuffer(void) {
     return fbo;
 }
 
+/* With frontend_trace = on, large textures and pixel reads by the core are
+ * logged too (a GPU fault leaves nothing else). */
+typedef void (*tex_image_2d_fn)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *);
+typedef void (*read_pixels_fn)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
+static tex_image_2d_fn real_tex_image_2d;
+static read_pixels_fn real_read_pixels;
+
+static void trace_tex_image_2d(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint border,
+                               GLenum fmt, GLenum type, const void *data) {
+    if (w > 2048 || h > 2048 || (long)w * h >= 1024 * 1024)
+        fe_log("trace: glTexImage2D %dx%d level %d format 0x%x\n", w, h, level, ifmt);
+    real_tex_image_2d(target, level, ifmt, w, h, border, fmt, type, data);
+}
+
+static void trace_read_pixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, void *data) {
+    fe_log("trace: glReadPixels %d,%d %dx%d\n", x, y, w, h);
+    real_read_pixels(x, y, w, h, fmt, type, data);
+}
+
 static retro_proc_address_t get_proc_address(const char *sym) {
-    return (retro_proc_address_t)SDL_GL_GetProcAddress(sym);
+    retro_proc_address_t p = (retro_proc_address_t)SDL_GL_GetProcAddress(sym);
+    if (trace_on && p) {
+        if (!strcmp(sym, "glTexImage2D")) {
+            real_tex_image_2d = (tex_image_2d_fn)p;
+            return (retro_proc_address_t)trace_tex_image_2d;
+        }
+        if (!strcmp(sym, "glReadPixels")) {
+            real_read_pixels = (read_pixels_fn)p;
+            return (retro_proc_address_t)trace_read_pixels;
+        }
+    }
+    return p;
 }
 
 static void fbo_create(int w, int h) {
@@ -1198,6 +1263,7 @@ static int real_main(void) {
     }
     input_open();
     load_option_overrides();
+    setup_trace();
 
     retro_set_environment(environment);
     retro_set_video_refresh(video_refresh);
