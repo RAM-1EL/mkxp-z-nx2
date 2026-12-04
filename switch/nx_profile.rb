@@ -13,8 +13,10 @@ module NXProfile
   @n = 0
   @frames = 0
 
+  # The sandbox's monotonic clock is the engine's frame time (it moves once
+  # per frame); the wall clock is the system's real time.
   def self.now
-    Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    Process.clock_gettime(Process::CLOCK_REALTIME)
   end
 
   def self.add(label, t)
