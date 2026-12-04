@@ -1,0 +1,16 @@
+diff --git a/vm_insnhelper.c b/vm_insnhelper.c
+index 1af2072..070ca80 100644
+--- a/vm_insnhelper.c
++++ b/vm_insnhelper.c
+@@ -1148,7 +1148,10 @@ vm_get_cvar_base(const rb_cref_t *cref, const rb_control_frame_t *cfp, int top_l
+         cref = CREF_NEXT(cref);
+     }
+     if (top_level_raise && !CREF_NEXT(cref)) {
+-        rb_raise(rb_eRuntimeError, "class variable access from toplevel");
++        /* mkxp-z NX: games written for RGSS's Ruby 1.8 (and for mkxp's
++         * Ruby 2.x) use class variables at the top level, which then belong
++         * to Object. Ruby 3.0 made this an error; allow it again (warning only with -w). */
++        rb_warning("class variable access from toplevel");
+     }
+ 
+     klass = vm_get_iclass(cfp, CREF_CLASS(cref));

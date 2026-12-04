@@ -16,10 +16,25 @@ JOBS="$(nproc)"
 
 stage1() {
 	cd "$REPO/libretro"
-	make -j"$JOBS" \
-		WASI_SDK="$TOOLS/wasi-sdk-30.0-x86_64-linux" \
-		WASM_OPT="$TOOLS/binaryen-version_134.a/bin/wasm-opt" \
+	# Our Ruby patches (switch/patches/ruby-*.patch) go on top of upstream's,
+	# once the Makefile has fetched and patched the Ruby source.
+	local ruby_src="$REPO/libretro/build/downloads/ruby"
+	local vars=(
+		WASI_SDK="$TOOLS/wasi-sdk-30.0-x86_64-linux"
+		WASM_OPT="$TOOLS/binaryen-version_134.a/bin/wasm-opt"
 		CTAGS=/usr/bin/ctags AUTORECONF=/usr/bin/autoreconf
+	)
+	make "${vars[@]}" "$ruby_src/configure.ac"
+	for p in "$HERE"/patches/ruby-*.patch; do
+		if (cd "$ruby_src" && git apply --reverse --check "$p" 2>/dev/null); then
+			continue
+		fi
+		(cd "$ruby_src" && git apply "$p")
+		echo "applied $(basename "$p")"
+		# Ruby's own Makefile tracks its sources; this makes ours rerun it.
+		rm -f "$REPO/libretro/build/lib/Dist/bin/ruby"
+	done
+	make -j"$JOBS" "${vars[@]}"
 }
 
 stage2() {

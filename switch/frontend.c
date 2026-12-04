@@ -442,6 +442,20 @@ static void set_variables(const struct retro_variable *v) {
     }
 }
 
+/* The last message of the core. The core does not stop when a game raises
+ * an error: it sends the error text here, which stays on screen. */
+static char message[4096];
+static bool message_is_error;
+static Uint32 message_until;
+
+static void set_message(const char *msg, enum retro_log_level level, unsigned duration_ms) {
+    if (!msg) return;
+    fe_log("message: %s\n", msg);
+    snprintf(message, sizeof message, "%s", msg);
+    message_is_error = level >= RETRO_LOG_ERROR;
+    message_until = SDL_GetTicks() + (duration_ms ? duration_ms : 3000);
+}
+
 static bool environment(unsigned cmd, void *data) {
     switch (cmd) {
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
@@ -497,12 +511,16 @@ static bool environment(unsigned cmd, void *data) {
     case RETRO_ENVIRONMENT_GET_TARGET_REFRESH_RATE:
         *(float *)data = 60.0f;
         return true;
-    case RETRO_ENVIRONMENT_SET_MESSAGE:
-        fe_log("message: %s\n", ((const struct retro_message *)data)->msg);
+    case RETRO_ENVIRONMENT_SET_MESSAGE: {
+        const struct retro_message *m = data;
+        set_message(m->msg, RETRO_LOG_INFO, m->frames * 1000 / 60);
         return true;
-    case RETRO_ENVIRONMENT_SET_MESSAGE_EXT:
-        fe_log("message: %s\n", ((const struct retro_message_ext *)data)->msg);
+    }
+    case RETRO_ENVIRONMENT_SET_MESSAGE_EXT: {
+        const struct retro_message_ext *m = data;
+        set_message(m->msg, m->level, m->duration);
         return true;
+    }
     case RETRO_ENVIRONMENT_SHUTDOWN:
         core_wants_shutdown = true;
         return true;
@@ -543,7 +561,6 @@ static void present_frame(void) {
         draw_quad(fbo_tex, screen_w, screen_h, (screen_w - w) / 2, (screen_h - h) / 2, w, h, 0.f, vt, u1, vb,
                   1, 1, 1, 1);
     }
-    SDL_GL_SwapWindow(window);
 }
 
 /* ----------------------------------------------------------------- audio -- */
@@ -839,15 +856,46 @@ static void draw_loading(const char *title) {
     glClearColor(0.08f, 0.09f, 0.13f, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     draw_text(font, line, 80, screen_h / 2 - 30, 1, 1, 1);
-    SDL_GL_SwapWindow(window);
+}
+
+/* The core's message over the game: errors stay, with how to quit. */
+static void draw_message(void) {
+    if (!message[0] || (!message_is_error && SDL_GetTicks() > message_until)) return;
+    char buf[sizeof message];
+    snprintf(buf, sizeof buf, "%s", message);
+    const char *lines[16];
+    int n = 0;
+    for (char *save = NULL, *l = strtok_r(buf, "\n", &save); l && n < 14; l = strtok_r(NULL, "\n", &save))
+        if (*trim(l)) lines[n++] = l;
+    if (message_is_error && n < 16) lines[n++] = "Maintenir + et - pour quitter. Detail dans sdmc:/mkxp/mkxp.log";
+    float h = 40 + n * 40;
+    draw_rect(40, screen_h - h - 40, screen_w - 80, h, 0, 0, 0, 0.8f);
+    for (int i = 0; i < n; i++) {
+        bool hint = message_is_error && i == n - 1;
+        draw_text(font_small, lines[i], 60, screen_h - h - 20 + i * 40, 1, hint ? 0.8f : (message_is_error ? 0.5f : 1),
+                  hint ? 0.8f : (message_is_error ? 0.4f : 1));
+    }
 }
 
 static void run_game(const struct game *g) {
     draw_loading(g->title);
+    SDL_GL_SwapWindow(window);
     fe_log("loading %s (%s)\n", g->title, g->path);
     struct retro_game_info info = {g->path, NULL, 0, NULL};
     if (!retro_load_game(&info)) {
         fe_log("retro_load_game failed\n");
+        /* Show why until a button is pressed. */
+        if (!message[0]) set_message("Le jeu n'a pas pu etre charge.", RETRO_LOG_ERROR, 0);
+        message_is_error = true;
+        uint16_t prev = 0xffff;
+        while (pump_events()) {
+            input_poll();
+            if (pad_state[0] & ~prev) break;
+            prev = pad_state[0];
+            draw_loading(g->title);
+            draw_message();
+            SDL_GL_SwapWindow(window);
+        }
         return;
     }
     retro_get_system_av_info(&av_info);
@@ -884,6 +932,8 @@ static void run_game(const struct game *g) {
             /* Until the game draws its first frame (Ruby still loading scripts). */
             draw_loading(g->title);
         }
+        draw_message();
+        SDL_GL_SwapWindow(window);
         frames++;
         if (frames % 600 == 0) {
             /* Heartbeat: shows in the log whether the game runs or hangs. */
