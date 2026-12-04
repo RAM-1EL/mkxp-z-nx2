@@ -31,6 +31,10 @@
 #endif // MKXPZ_RETRO
 
 #include <assert.h>
+#if defined(__SWITCH__) && !defined(MKXPZ_RETRO)
+#  include <physfs.h>
+extern "C" void nx_mark(const char *what);
+#endif
 #include <vector>
 #include <string>
 
@@ -162,6 +166,9 @@ struct SharedMidiState
 private:
 	fluid_synth_t *addSynth(bool usedNow)
 	{
+#if defined(__SWITCH__) && !defined(MKXPZ_RETRO)
+		nx_mark("midi: new synth");
+#endif
 		fluid_synth_t *syn = fluid.new_synth(flSettings);
 
 #ifdef MKXPZ_RETRO
@@ -268,6 +275,48 @@ private:
 			fluid.synth_sfload(syn, "/GMGSx.sf2", 1);
 		else
 			fluid.synth_sfload(syn, soundFont.c_str(), 1);
+#elif defined(__SWITCH__)
+		/* Switch native: read the soundfont through PhysFS, as the libretro
+		 * build does (fluidsynth's own file reading crashed on console). */
+		if (soundFont.empty()) {
+			Debug() << "Warning: No soundfont specified, sound might be mute";
+		} else {
+			fluid_sfloader_t *loader = new_fluid_defsfloader(flSettings);
+			fluid_sfloader_set_callbacks(
+				loader,
+				[](const char *filename) {
+					std::string name(filename);
+					for (char &c : name)
+						if (c == '\\')
+							c = '/';
+					if (name.compare(0, 6, "game:/") == 0)
+						name.erase(0, 6);
+					return (void *)PHYSFS_openRead(name.c_str());
+				},
+				[](void *buf, fluid_long_long_t count, void *handle) {
+					return PHYSFS_readBytes((PHYSFS_File *)handle, buf, count) == count ? (int)FLUID_OK : (int)FLUID_FAILED;
+				},
+				[](void *handle, fluid_long_long_t offset, int origin) {
+					PHYSFS_File *f = (PHYSFS_File *)handle;
+					if (origin == SEEK_CUR)
+						offset += PHYSFS_tell(f);
+					else if (origin == SEEK_END)
+						offset += PHYSFS_fileLength(f);
+					return PHYSFS_seek(f, (PHYSFS_uint64)offset) ? (int)FLUID_OK : (int)FLUID_FAILED;
+				},
+				[](void *handle) {
+					return (fluid_long_long_t)PHYSFS_tell((PHYSFS_File *)handle);
+				},
+				[](void *handle) {
+					PHYSFS_close((PHYSFS_File *)handle);
+					return (int)FLUID_OK;
+				}
+			);
+			fluid_synth_add_sfloader(syn, loader);
+			nx_mark("midi: loading soundfont");
+			int id = fluid.synth_sfload(syn, soundFont.c_str(), 1);
+			nx_mark(id == FLUID_FAILED ? "midi: soundfont failed" : "midi: soundfont loaded");
+		}
 #else
 		if (!soundFont.empty())
 			fluid.synth_sfload(syn, soundFont.c_str(), 1);
