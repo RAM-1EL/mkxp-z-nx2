@@ -790,6 +790,10 @@ void EventThread::requestSettingsMenu()
 
 void EventThread::showMessageBox(const char *body, int flags)
 {
+#ifdef __SWITCH__
+    /* Message boxes (script errors included) also go to the SD card log. */
+    fprintf(stderr, "[msgbox] %s\n", body);
+#endif
     msgBoxDone.clear();
     
     // mkxp has already been asked to quit.

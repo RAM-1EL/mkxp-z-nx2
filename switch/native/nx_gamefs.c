@@ -523,6 +523,12 @@ int nx_game_select(const char *argv0, char *data_dir, size_t n)
 		if (stat(path, &st) != 0)
 			continue;
 		if (S_ISDIR(st.st_mode)) {
+			char ini[PATH_MAX];
+			snprintf(ini, sizeof(ini), "%s/Game.ini", path);
+			if (stat(ini, &st) != 0) {
+				fprintf(stderr, "gamefs: skipped %s: no Game.ini\n", path);
+				continue;
+			}
 			snprintf(data_dir, n, "%s/", path);
 			fprintf(stderr, "gamefs: game folder %s\n", path);
 			rc = 0;

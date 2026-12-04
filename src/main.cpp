@@ -239,10 +239,14 @@ int main(int argc, char *argv[]) {
     /* Logs go to the SD card (kaiHEN only shows a generic error screen). */
     mkdir("sdmc:/mkxp", 0777);
     mkdir("sdmc:/mkxp/native", 0777);
+    /* Two files: the SD card's filesystem refuses a second write handle
+     * on a file already open for writing. */
     remove("sdmc:/mkxp/native/mkxp-prev.log");
     rename("sdmc:/mkxp/native/mkxp.log", "sdmc:/mkxp/native/mkxp-prev.log");
+    remove("sdmc:/mkxp/native/mkxp-err-prev.log");
+    rename("sdmc:/mkxp/native/mkxp-err.log", "sdmc:/mkxp/native/mkxp-err-prev.log");
     freopen("sdmc:/mkxp/native/mkxp.log", "w", stdout);
-    freopen("sdmc:/mkxp/native/mkxp.log", "a", stderr);
+    freopen("sdmc:/mkxp/native/mkxp-err.log", "w", stderr);
     setvbuf(stdout, NULL, _IOLBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
     printf("mkxp-z native for Switch 2 starting\n");
