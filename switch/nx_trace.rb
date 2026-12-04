@@ -125,11 +125,21 @@ module Graphics
   class << self
     alias_method :nx_trace_update, :update
     def update(*a)
+      # A frame over 100 ms: where the game was before and after it.
+      now = (Process.clock_gettime(Process::CLOCK_MONOTONIC) rescue nil)
+      here = NXTrace.where
+      if now && @nx_trace_last && now - @nx_trace_last > 0.1
+        NXTrace.log("slow: #{((now - @nx_trace_last) * 1000).round} ms between updates, from " +
+                    (@nx_trace_where || []).join(" < ")[0, 250] + " to " + here.join(" < ")[0, 250])
+      end
+      @nx_trace_where = here
       @nx_trace_n = (@nx_trace_n || 0) + 1
       if @nx_trace_n % 20 == 0
-        NXTrace.log("at " + NXTrace.where.join(" < ")[0, 300])
+        NXTrace.log("at " + here.join(" < ")[0, 300])
       end
-      nx_trace_update(*a)
+      r = nx_trace_update(*a)
+      @nx_trace_last = (Process.clock_gettime(Process::CLOCK_MONOTONIC) rescue nil)
+      r
     end
   end
 end

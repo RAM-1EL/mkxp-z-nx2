@@ -120,6 +120,25 @@ enum { VSYNC_ADAPTIVE, VSYNC_ON, VSYNC_OFF };
 static int vsync_mode = VSYNC_ADAPTIVE;
 static bool gpu_timing;
 static bool trace_on;
+/* frontend_cpu_boost = loading (default) | always | off: the system's
+ * FastLoad mode (higher CPU clock, GPU at its minimum, which 640x480 2D
+ * does not mind). "loading" turns it on when a frame takes over 50 ms and
+ * off after 3 s of normal frames. Runtime only: back to normal on exit. */
+enum { BOOST_LOADING, BOOST_ALWAYS, BOOST_OFF };
+static int boost_mode = BOOST_LOADING;
+static bool boost_on;
+
+static void cpu_boost(bool on) {
+    if (on == boost_on) return;
+    Result rc = appletSetCpuBoostMode(on ? ApmCpuBoostMode_FastLoad : ApmCpuBoostMode_Normal);
+    static int logged;
+    if (logged < 4) {
+        fe_log("cpu boost %s: rc 0x%x (applet type %d)\n", on ? "on" : "off", rc, appletGetAppletType());
+        logged++;
+    }
+    if (R_SUCCEEDED(rc)) boost_on = on;
+    else boost_mode = BOOST_OFF;
+}
 static char trace_after[128];
 
 /* With frontend_trace = on, files the core reads through PhysFS are logged
@@ -255,6 +274,10 @@ static void load_option_overrides(void) {
                           : !strcmp(value, "warn")  ? RETRO_LOG_WARN
                           : !strcmp(value, "error") ? RETRO_LOG_ERROR
                                                     : RETRO_LOG_INFO;
+            continue;
+        }
+        if (!strcmp(key, "frontend_cpu_boost")) {
+            boost_mode = !strcmp(value, "always") ? BOOST_ALWAYS : !strcmp(value, "off") ? BOOST_OFF : BOOST_LOADING;
             continue;
         }
         if (!strcmp(key, "frontend_trace_after")) {
@@ -1236,6 +1259,7 @@ static void run_game(const struct game *g) {
     if (hw_render.context_reset) hw_render.context_reset();
     audio_open(av_info.timing.sample_rate > 0 ? (int)av_info.timing.sample_rate : 44100);
     audio_thread_start();
+    if (boost_mode == BOOST_ALWAYS) cpu_boost(true);
 
     /* Timing stats for the log: where a frame's time goes. */
     Uint64 t_run = 0, t_draw = 0, t_swap = 0, t_max = 0, t_gpu = 0, win_start = SDL_GetPerformanceCounter();
@@ -1259,6 +1283,15 @@ static void run_game(const struct game *g) {
         last = now;
         retro_run();
         Uint64 t1 = SDL_GetPerformanceCounter();
+        if (boost_mode == BOOST_LOADING) {
+            static unsigned calm;
+            if ((t1 - now) * 1000 / freq > 50) {
+                calm = 0;
+                cpu_boost(true);
+            } else if (boost_on && ++calm > 180) {
+                cpu_boost(false);
+            }
+        }
         if (gpu_timing && frames % 10 == 5) {
             /* Sampled: how long the GPU still needs for the core's frame.
              * glFinish waits about 66 ms on zink (4 frames in flight), so
@@ -1322,6 +1355,7 @@ static void run_game(const struct game *g) {
     }
     fe_log("leaving the game\n");
     audio_thread_stop();
+    cpu_boost(false);
     retro_unload_game();
     if (audio_dev) SDL_CloseAudioDevice(audio_dev);
     audio_dev = 0;

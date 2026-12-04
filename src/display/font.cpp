@@ -784,10 +784,11 @@ SharedFontState::getFont(Exception &exception, std::string family,
 	}
 	else
 	{
-		/* Use 'other' path as alternative in case
-		 * we have no 'regular' styled font asset */
-		const char *path = !req.regular.empty()
-		                 ? req.regular.c_str() : req.other.c_str();
+		/* FontSet's operator-> picks the path: the SFNT-named entries first,
+		 * then 'regular', then 'other' (as the non-libretro branch does).
+		 * Fonts known only by their SFNT name (Barlow Condensed ExtraBold
+		 * in Xenoverse) had an empty path here and crashed the core. */
+		const char *path = req->c_str();
 
 		entry = p->ftOpenFile(std::shared_ptr<struct FileSystem::File>(new struct FileSystem::File(*mkxp_retro::fs, path)));
 		if (!entry.has_value())
