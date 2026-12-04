@@ -264,6 +264,12 @@ int main(int argc, char *argv[]) {
      * "null", which openal-soft-null.patch removed: it would keep none. */
     setenv("ALSOFT_DRIVERS", "sdl2", 1);
 #endif
+#ifdef __SWITCH__
+    /* SDL threads created without a size (OpenAL's mixer runs in SDL's audio
+     * thread, mkxp-z's audio streams decode in theirs) get the small default
+     * stack otherwise. */
+    SDL_SetHint(SDL_HINT_THREAD_STACK_SIZE, "2097152");
+#endif
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
     SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
 
