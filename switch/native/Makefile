@@ -51,8 +51,8 @@ $(BUILD)/%.o: %.c | $(BUILD)
 # Preload scripts as C data: nx_compat.rb (Ruby 1.8 fixes, shared with the
 # libretro build) and the two the libretro core enables by default.
 PRELOAD_DIR	:=	$(TOPDIR)/../../scripts/preload
-$(BUILD)/nx_preload_rb.c: ../nx_compat.rb $(PRELOAD_DIR)/win32_wrap.rb $(PRELOAD_DIR)/kgl2_wrap.rb | $(BUILD)
-	(cd .. && xxd -i nx_compat.rb; cd $(PRELOAD_DIR) && xxd -i win32_wrap.rb && xxd -i kgl2_wrap.rb) > $(abspath $@)
+$(BUILD)/nx_preload_rb.c: ../nx_compat.rb ../nx_trace.rb $(PRELOAD_DIR)/win32_wrap.rb $(PRELOAD_DIR)/kgl2_wrap.rb | $(BUILD)
+	(cd .. && xxd -i nx_compat.rb && xxd -i nx_trace.rb; cd $(PRELOAD_DIR) && xxd -i win32_wrap.rb && xxd -i kgl2_wrap.rb) > $(abspath $@)
 
 $(BUILD)/nx_preload_rb.o: $(BUILD)/nx_preload_rb.c
 	$(CC) $(GLUE_CFLAGS) -c $< -o $@

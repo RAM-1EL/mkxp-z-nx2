@@ -127,8 +127,8 @@ static SDL_GLContext initGL(SDL_Window *win, Config &conf,
 extern "C" void *__aarch64_read_tp(void);
 extern "C" void nx_mark(const char *what);
 /* Preload scripts embedded by switch/native/Makefile. */
-extern "C" unsigned char nx_compat_rb[], win32_wrap_rb[], kgl2_wrap_rb[];
-extern "C" unsigned int nx_compat_rb_len, win32_wrap_rb_len, kgl2_wrap_rb_len;
+extern "C" unsigned char nx_compat_rb[], nx_trace_rb[], win32_wrap_rb[], kgl2_wrap_rb[];
+extern "C" unsigned int nx_compat_rb_len, nx_trace_rb_len, win32_wrap_rb_len, kgl2_wrap_rb_len;
 #endif
 
 int rgssThreadFun(void *userdata) {
@@ -328,6 +328,9 @@ int main(int argc, char *argv[]) {
             {"sdmc:/mkxp/native/nx_compat.rb", nx_compat_rb, nx_compat_rb_len},
             {"sdmc:/mkxp/native/win32_wrap.rb", win32_wrap_rb, win32_wrap_rb_len},
             {"sdmc:/mkxp/native/kgl2_wrap.rb", kgl2_wrap_rb, kgl2_wrap_rb_len},
+            /* For now (bring-up): switch/nx_trace.rb, what the game does
+             * (images, transitions, sounds, script position) in mkxp.log. */
+            {"sdmc:/mkxp/native/nx_trace.rb", nx_trace_rb, nx_trace_rb_len},
         };
         size_t at = 0;
         for (auto &p : pre) {
