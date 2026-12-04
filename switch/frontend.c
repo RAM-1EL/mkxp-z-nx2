@@ -346,6 +346,9 @@ static struct retro_system_av_info av_info;
 static struct retro_frame_time_callback frame_time_cb;
 static bool frame_time_cb_set;
 static bool core_wants_shutdown;
+/* Threaded audio: the core mixes on our audio thread instead of in retro_run. */
+static struct retro_audio_callback audio_cb;
+static bool audio_cb_set;
 static int last_frame_w, last_frame_h;
 static bool have_frame;
 
@@ -524,6 +527,10 @@ static bool environment(unsigned cmd, void *data) {
     case RETRO_ENVIRONMENT_SHUTDOWN:
         core_wants_shutdown = true;
         return true;
+    case RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK:
+        audio_cb = *(const struct retro_audio_callback *)data;
+        audio_cb_set = audio_cb.callback != NULL;
+        return audio_cb_set;
     default:
         /* VFS, audio callback, keyboard, language, power...: not provided,
          * the core falls back on its own. */
@@ -595,6 +602,61 @@ static size_t audio_batch(const int16_t *data, size_t frames) {
 static void audio_sample(int16_t left, int16_t right) {
     int16_t s[2] = {left, right};
     audio_batch(s, 1);
+}
+
+/* With threaded audio, this thread asks the core for audio (10 ms per call)
+ * whenever less than 60 ms is queued. It runs on another CPU core than the
+ * game (SDL threads would share the game's core). */
+static Thread audio_thread;
+static bool audio_thread_on;
+static volatile bool audio_thread_run;
+
+static void audio_thread_main(void *unused) {
+    (void)unused;
+    const Uint32 low = (Uint32)(audio_rate * 4 * 60 / 1000);
+    while (audio_thread_run) {
+        Uint32 before = SDL_GetQueuedAudioSize(audio_dev);
+        if (before < low) {
+            audio_cb.callback();
+            /* Nothing mixed yet (Ruby still starting): do not spin. */
+            if (SDL_GetQueuedAudioSize(audio_dev) == before) svcSleepThread(2000000);
+        } else {
+            svcSleepThread(2000000);
+        }
+    }
+}
+
+static void audio_thread_start(void) {
+    if (!audio_cb_set || !audio_dev) return;
+    if (audio_cb.set_state) audio_cb.set_state(true);
+    audio_thread_run = true;
+    u64 mask = 0;
+    svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+    int main_core = svcGetCurrentProcessorNumber(), core = -2;
+    for (int c = 0; c < 64; c++)
+        if ((mask >> c & 1) && c != main_core) {
+            core = c;
+            break;
+        }
+    Result rc = threadCreate(&audio_thread, audio_thread_main, NULL, NULL, 0x20000, 0x2B, core);
+    if (R_FAILED(rc) && core != -2) rc = threadCreate(&audio_thread, audio_thread_main, NULL, NULL, 0x20000, 0x2B, core = -2);
+    if (R_SUCCEEDED(rc)) rc = threadStart(&audio_thread);
+    audio_thread_on = R_SUCCEEDED(rc);
+    fe_log("threaded audio: %s (core mask 0x%llx, game on core %d, audio on core %d, rc 0x%x)\n",
+           audio_thread_on ? "on" : "FAILED", (unsigned long long)mask, main_core, core, rc);
+    if (!audio_thread_on) {
+        /* The core would wait for a callback that never comes: no sound. */
+        audio_thread_run = false;
+    }
+}
+
+static void audio_thread_stop(void) {
+    if (!audio_thread_on) return;
+    audio_thread_run = false;
+    threadWaitForExit(&audio_thread);
+    threadClose(&audio_thread);
+    audio_thread_on = false;
+    if (audio_cb.set_state) audio_cb.set_state(false);
 }
 
 static void input_poll_cb(void) {
@@ -910,7 +972,10 @@ static void run_game(const struct game *g) {
                av_info.geometry.max_height ? av_info.geometry.max_height : 480);
     if (hw_render.context_reset) hw_render.context_reset();
     audio_open(av_info.timing.sample_rate > 0 ? (int)av_info.timing.sample_rate : 44100);
+    audio_thread_start();
 
+    /* Timing stats for the log: where a frame's time goes. */
+    Uint64 t_run = 0, t_draw = 0, t_swap = 0, t_max = 0, win_start = SDL_GetPerformanceCounter();
     Uint64 freq = SDL_GetPerformanceFrequency(), last = SDL_GetPerformanceCounter();
     Uint32 quit_since = 0;
     unsigned long frames = 0;
@@ -926,6 +991,7 @@ static void run_game(const struct game *g) {
         if (frame_time_cb_set) frame_time_cb.callback((retro_usec_t)((now - last) * 1000000 / freq));
         last = now;
         retro_run();
+        Uint64 t1 = SDL_GetPerformanceCounter();
         if (have_frame) {
             present_frame();
         } else {
@@ -933,14 +999,29 @@ static void run_game(const struct game *g) {
             draw_loading(g->title);
         }
         draw_message();
+        Uint64 t2 = SDL_GetPerformanceCounter();
         SDL_GL_SwapWindow(window);
+        Uint64 t3 = SDL_GetPerformanceCounter();
+        t_run += t1 - now;
+        t_draw += t2 - t1;
+        t_swap += t3 - t2;
+        if (t1 - now > t_max) t_max = t1 - now;
         frames++;
-        if (frames % 600 == 0) {
-            /* Heartbeat: shows in the log whether the game runs or hangs. */
-            fe_log("frame %lu, %s\n", frames, have_frame ? "game drawing" : "no game frame yet");
+        if (frames % 300 == 0) {
+            /* Heartbeat: shows in the log whether the game runs or hangs, and
+             * where the time goes (core = retro_run, Ruby + rendering). */
+            double ms = 1000.0 / freq, secs = (double)(t3 - win_start) / freq;
+            fe_log("frame %lu, %s: %.1f fps; per frame core %.1f ms (max %.1f), draw %.1f ms, swap %.1f ms; "
+                   "audio queued %u ms\n",
+                   frames, have_frame ? "game drawing" : "no game frame yet", 300 / secs, t_run * ms / 300,
+                   t_max * ms, t_draw * ms / 300, t_swap * ms / 300,
+                   audio_dev ? SDL_GetQueuedAudioSize(audio_dev) * 1000u / (Uint32)(audio_rate * 4) : 0u);
+            t_run = t_draw = t_swap = t_max = 0;
+            win_start = t3;
         }
     }
     fe_log("leaving the game\n");
+    audio_thread_stop();
     retro_unload_game();
     if (audio_dev) SDL_CloseAudioDevice(audio_dev);
     audio_dev = 0;

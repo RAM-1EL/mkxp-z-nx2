@@ -120,8 +120,11 @@ if is_devkitarm
 endif
 
 if is_devkita64
-    global_args += '-march=armv8-a'
-    global_args += '-mtune=cortex-a57'
+    # Switch 2 (switch/meson-switch2.txt): the cross file's -mcpu=cortex-a78c applies.
+    if host_machine.cpu() != 'cortex-a78c'
+        global_args += '-march=armv8-a'
+        global_args += '-mtune=cortex-a57'
+    endif
     global_args += '-mtp=soft'
     global_args += '-ftls-model=local-exec'
 endif
