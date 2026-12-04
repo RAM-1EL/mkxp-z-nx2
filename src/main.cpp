@@ -313,6 +313,17 @@ int main(int argc, char *argv[]) {
         strncpy(dataDir, mkxp_fs::getDefaultGameRoot().c_str(), sizeof(dataDir));
     }
     mkxp_fs::setCurrentDirectory(dataDir);
+#ifdef __SWITCH__
+    /* Windows variables RPG Maker games read without checking (Essentials'
+     * GifBitmap does Dir.chdir(ENV["TEMP"])). All point to the game's folder:
+     * for an archive, game:/, whose writes go to its save overlay. */
+    {
+        static const char *const winVars[] = { "TEMP", "TMP", "TMPDIR", "APPDATA", "LOCALAPPDATA", "USERPROFILE" };
+        for (const char *v : winVars)
+            setenv(v, dataDir, 0);
+        setenv("USERNAME", "Player", 0);
+    }
+#endif
 #endif
     
     /* now we load the config */
