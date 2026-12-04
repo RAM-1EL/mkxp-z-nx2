@@ -187,6 +187,19 @@ static void mriBindingInit() {
     
 #ifdef MKXPZ_MINIFFI
     MiniFFIBindingInit();
+#elif defined(__SWITCH__)
+    /* No DLLs to call on the Switch: as the libretro build, Win32API exists
+     * (games define methods on it) and fails when used, which games rescue. */
+    rb_eval_string(
+        "class Win32API\n"
+        "  def initialize(*a)\n"
+        "    raise RuntimeError, \"Failed loading #{a[0]}: Win32API is not supported on the Switch\"\n"
+        "  end\n"
+        "  def call(*a)\n"
+        "    raise RuntimeError, 'Win32API is not supported on the Switch'\n"
+        "  end\n"
+        "  alias Call call\n"
+        "end\n");
 #endif
     
 #ifdef MKXPZ_STEAM

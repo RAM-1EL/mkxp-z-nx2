@@ -126,6 +126,8 @@ static SDL_GLContext initGL(SDL_Window *win, Config &conf,
 #ifdef __SWITCH__
 extern "C" void *__aarch64_read_tp(void);
 extern "C" void nx_mark(const char *what);
+extern "C" unsigned char nx_compat_rb[];  /* switch/nx_compat.rb */
+extern "C" unsigned int nx_compat_rb_len;
 #endif
 
 int rgssThreadFun(void *userdata) {
@@ -315,6 +317,18 @@ int main(int argc, char *argv[]) {
     /* now we load the config */
     Config conf;
     conf.read(argc, argv);
+#ifdef __SWITCH__
+    /* switch/nx_compat.rb (Ruby 1.8 fixes, shared with the libretro build)
+     * runs before the game's scripts. */
+    {
+        const char *path = "sdmc:/mkxp/native/nx_compat.rb";
+        if (FILE *f = fopen(path, "wb")) {
+            fwrite(nx_compat_rb, 1, nx_compat_rb_len, f);
+            fclose(f);
+            conf.preloadScripts.insert(conf.preloadScripts.begin(), path);
+        }
+    }
+#endif
 
 #if defined(__WIN32__)
     // Create a debug console in debug mode
