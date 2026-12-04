@@ -48,6 +48,17 @@ using namespace mkxp_sandbox;
 
 static const std::pair<std::string, std::string> wasi_env[] = {
     {"HOME", "/Save"},
+#ifdef __SWITCH__
+    // Switch 2: a larger starting heap and higher malloc limits, so Ruby's GC
+    // runs less often (Pokémon Essentials games allocate a lot every frame).
+    {"RUBY_GC_HEAP_INIT_SLOTS", "800000"},
+    {"RUBY_GC_HEAP_FREE_SLOTS", "200000"},
+    {"RUBY_GC_HEAP_GROWTH_FACTOR", "1.5"},
+    {"RUBY_GC_MALLOC_LIMIT", "67108864"},
+    {"RUBY_GC_MALLOC_LIMIT_MAX", "134217728"},
+    {"RUBY_GC_OLDMALLOC_LIMIT", "134217728"},
+    {"RUBY_GC_OLDMALLOC_LIMIT_MAX", "268435456"},
+#endif
 };
 static constexpr wasm_size_t wasi_env_size = sizeof wasi_env / sizeof *wasi_env;
 

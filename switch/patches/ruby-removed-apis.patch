@@ -1,0 +1,85 @@
+diff --git a/dir.c b/dir.c
+index 96c1a45..240b460 100644
+--- a/dir.c
++++ b/dir.c
+@@ -3668,6 +3668,8 @@ Init_Dir(void)
+     rb_define_singleton_method(rb_cDir,"home", dir_s_home, -1);
+ 
+     rb_define_singleton_method(rb_cDir,"exist?", rb_file_directory_p, 1);
++    /* mkxp-z NX: removed in Ruby 3.2, still used by RGSS-era games (as in Ruby 3.1). */
++    rb_define_singleton_method(rb_cDir,"exists?", rb_file_directory_p, 1);
+     rb_define_singleton_method(rb_cDir,"empty?", rb_dir_s_empty_p, 1);
+ 
+     rb_define_singleton_method(rb_cFile,"fnmatch", file_s_fnmatch, -1);
+diff --git a/file.c b/file.c
+index f99eee3..c331d77 100644
+--- a/file.c
++++ b/file.c
+@@ -7355,6 +7355,8 @@ Init_File(void)
+ 
+     define_filetest_function("directory?", rb_file_directory_p, 1);
+     define_filetest_function("exist?", rb_file_exist_p, 1);
++    /* mkxp-z NX: removed in Ruby 3.2, still used by RGSS-era games (as in Ruby 3.1). */
++    define_filetest_function("exists?", rb_file_exist_p, 1);
+     define_filetest_function("readable?", rb_file_readable_p, 1);
+     define_filetest_function("readable_real?", rb_file_readable_real_p, 1);
+     define_filetest_function("world_readable?", rb_file_world_readable_p, 1);
+diff --git a/numeric.c b/numeric.c
+index 41891ac..74c4b20 100644
+--- a/numeric.c
++++ b/numeric.c
+@@ -6188,6 +6188,9 @@ Init_Numeric(void)
+     rb_define_method(rb_cNumeric, "negative?", num_negative_p, 0);
+ 
+     rb_cInteger = rb_define_class("Integer", rb_cNumeric);
++    /* mkxp-z NX: removed in Ruby 3.2, still used by RGSS-era games (as in Ruby 3.1). */
++    rb_define_const(rb_cObject, "Fixnum", rb_cInteger);
++    rb_define_const(rb_cObject, "Bignum", rb_cInteger);
+     rb_undef_alloc_func(rb_cInteger);
+     rb_undef_method(CLASS_OF(rb_cInteger), "new");
+     rb_define_singleton_method(rb_cInteger, "sqrt", rb_int_s_isqrt, 1);
+diff --git a/object.c b/object.c
+index 5d6b6db..6185e3b 100644
+--- a/object.c
++++ b/object.c
+@@ -1635,6 +1635,26 @@ rb_false(VALUE obj)
+  *  method), otherwise false.
+  */
+ 
++/* mkxp-z NX: Object#=~ and the taint methods were removed in Ruby 3.2;
++ * RGSS-era games still call them. Same behavior as Ruby 3.1 (no-ops). */
++static VALUE
++nx_obj_match(VALUE obj1, VALUE obj2)
++{
++    return Qnil;
++}
++
++static VALUE
++nx_obj_self(VALUE obj)
++{
++    return obj;
++}
++
++static VALUE
++nx_obj_false(VALUE obj)
++{
++    return Qfalse;
++}
++
+ static VALUE
+ rb_obj_not_match(VALUE obj1, VALUE obj2)
+ {
+@@ -4371,6 +4391,13 @@ InitVM_Object(void)
+     rb_define_method(rb_mKernel, "nil?", rb_false, 0);
+     rb_define_method(rb_mKernel, "===", case_equal, 1);
+     rb_define_method(rb_mKernel, "!~", rb_obj_not_match, 1);
++    rb_define_method(rb_mKernel, "=~", nx_obj_match, 1);
++    rb_define_method(rb_mKernel, "taint", nx_obj_self, 0);
++    rb_define_method(rb_mKernel, "untaint", nx_obj_self, 0);
++    rb_define_method(rb_mKernel, "trust", nx_obj_self, 0);
++    rb_define_method(rb_mKernel, "untrust", nx_obj_self, 0);
++    rb_define_method(rb_mKernel, "tainted?", nx_obj_false, 0);
++    rb_define_method(rb_mKernel, "untrusted?", nx_obj_false, 0);
+     rb_define_method(rb_mKernel, "eql?", rb_obj_equal, 1);
+     rb_define_method(rb_mKernel, "hash", rb_obj_hash, 0); /* in hash.c */
+     rb_define_method(rb_mKernel, "<=>", rb_obj_cmp, 1);

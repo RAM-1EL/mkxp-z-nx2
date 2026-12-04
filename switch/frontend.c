@@ -111,7 +111,15 @@ static char *trim(char *s) {
 }
 
 /* The user's overrides are read first; the core's defaults never replace them. */
+/* frontend_vsync = on | off | adaptive (default): adaptive waits for the
+ * screen's refresh only while the game keeps up with 60 fps. */
+enum { VSYNC_ADAPTIVE, VSYNC_ON, VSYNC_OFF };
+static int vsync_mode = VSYNC_ADAPTIVE;
+
 static void load_option_overrides(void) {
+    /* Our defaults, before the user's: skip drawing frames when the game
+     * runs late (the core's frameskip). */
+    option_set("mkxp-z_frameSkip", "enabled", true);
     FILE *f = fopen(OPTIONS_FILE, "r");
     if (!f) return;
     char line[512];
@@ -134,6 +142,10 @@ static void load_option_overrides(void) {
                           : !strcmp(value, "warn")  ? RETRO_LOG_WARN
                           : !strcmp(value, "error") ? RETRO_LOG_ERROR
                                                     : RETRO_LOG_INFO;
+            continue;
+        }
+        if (!strcmp(key, "frontend_vsync")) {
+            vsync_mode = !strcmp(value, "on") ? VSYNC_ON : !strcmp(value, "off") ? VSYNC_OFF : VSYNC_ADAPTIVE;
             continue;
         }
         option_set(key, value, true);
@@ -975,7 +987,11 @@ static void run_game(const struct game *g) {
     audio_thread_start();
 
     /* Timing stats for the log: where a frame's time goes. */
-    Uint64 t_run = 0, t_draw = 0, t_swap = 0, t_max = 0, win_start = SDL_GetPerformanceCounter();
+    Uint64 t_run = 0, t_draw = 0, t_swap = 0, t_max = 0, t_gpu = 0, win_start = SDL_GetPerformanceCounter();
+    unsigned gpu_samples = 0, late_frames = 0;
+    int swap_interval = vsync_mode == VSYNC_OFF ? 0 : 1;
+    SDL_GL_SetSwapInterval(swap_interval);
+    Uint64 frame_start = win_start;
     Uint64 freq = SDL_GetPerformanceFrequency(), last = SDL_GetPerformanceCounter();
     Uint32 quit_since = 0;
     unsigned long frames = 0;
@@ -992,6 +1008,14 @@ static void run_game(const struct game *g) {
         last = now;
         retro_run();
         Uint64 t1 = SDL_GetPerformanceCounter();
+        if (frames % 10 == 5) {
+            /* Sampled: how long the GPU still needs for the core's frame. */
+            glFinish();
+            Uint64 tf = SDL_GetPerformanceCounter();
+            t_gpu += tf - t1;
+            gpu_samples++;
+            t1 = tf;
+        }
         if (have_frame) {
             present_frame();
         } else {
@@ -1000,8 +1024,23 @@ static void run_game(const struct game *g) {
         }
         draw_message();
         Uint64 t2 = SDL_GetPerformanceCounter();
+        if (vsync_mode == VSYNC_ADAPTIVE) {
+            /* A late frame shows at once instead of waiting for the next
+             * refresh (which would drop 60 to 30 or 20 fps). */
+            bool late = (t2 - frame_start) * 1000 / freq > 15;
+            if (late) late_frames++;
+            if (late != (swap_interval == 0)) {
+                swap_interval = late ? 0 : 1;
+                SDL_GL_SetSwapInterval(swap_interval);
+            }
+        } else if (vsync_mode == VSYNC_OFF) {
+            /* No vsync: keep to 60 fps at most. */
+            Uint64 target = frame_start + freq / 60, tn = SDL_GetPerformanceCounter();
+            if (tn < target) svcSleepThread((target - tn) * 1000000000ull / freq);
+        }
         SDL_GL_SwapWindow(window);
         Uint64 t3 = SDL_GetPerformanceCounter();
+        frame_start = t3;
         t_run += t1 - now;
         t_draw += t2 - t1;
         t_swap += t3 - t2;
@@ -1011,12 +1050,14 @@ static void run_game(const struct game *g) {
             /* Heartbeat: shows in the log whether the game runs or hangs, and
              * where the time goes (core = retro_run, Ruby + rendering). */
             double ms = 1000.0 / freq, secs = (double)(t3 - win_start) / freq;
-            fe_log("frame %lu, %s: %.1f fps; per frame core %.1f ms (max %.1f), draw %.1f ms, swap %.1f ms; "
-                   "audio queued %u ms\n",
+            fe_log("frame %lu, %s: %.1f fps; per frame core %.1f ms (max %.1f), gpu %.1f ms, draw %.1f ms, "
+                   "swap %.1f ms; %u late; audio queued %u ms\n",
                    frames, have_frame ? "game drawing" : "no game frame yet", 300 / secs, t_run * ms / 300,
-                   t_max * ms, t_draw * ms / 300, t_swap * ms / 300,
+                   t_max * ms, gpu_samples ? t_gpu * ms / gpu_samples : 0.0, t_draw * ms / 300,
+                   t_swap * ms / 300, late_frames,
                    audio_dev ? SDL_GetQueuedAudioSize(audio_dev) * 1000u / (Uint32)(audio_rate * 4) : 0u);
-            t_run = t_draw = t_swap = t_max = 0;
+            t_run = t_draw = t_swap = t_max = t_gpu = 0;
+            gpu_samples = late_frames = 0;
             win_start = t3;
         }
     }
