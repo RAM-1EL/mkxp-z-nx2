@@ -116,8 +116,11 @@ static char *trim(char *s) {
 /* The user's overrides are read first; the core's defaults never replace them. */
 /* frontend_vsync = on | off | adaptive (default): adaptive waits for the
  * screen's refresh only while the game keeps up with 60 fps. */
-enum { VSYNC_ADAPTIVE, VSYNC_ON, VSYNC_OFF };
-static int vsync_mode = VSYNC_ADAPTIVE;
+enum { VSYNC_ADAPTIVE, VSYNC_ON, VSYNC_OFF, VSYNC_GAME };
+/* game (default): no vsync wait, one frame every 1/frame_rate s of the game
+ * (RPG Maker XP games run at 40 fps: 40 on a 60 Hz screen made frames
+ * alternate 16 and 33 ms, and late frames dropped the game to ~27 fps). */
+static int vsync_mode = VSYNC_GAME;
 static bool gpu_timing;
 static bool trace_on;
 /* frontend_cpu_boost = loading (default) | always | off: the system's
@@ -293,7 +296,10 @@ static void load_option_overrides(void) {
             continue;
         }
         if (!strcmp(key, "frontend_vsync")) {
-            vsync_mode = !strcmp(value, "on") ? VSYNC_ON : !strcmp(value, "off") ? VSYNC_OFF : VSYNC_ADAPTIVE;
+            vsync_mode = !strcmp(value, "on")         ? VSYNC_ON
+                       : !strcmp(value, "off")        ? VSYNC_OFF
+                       : !strcmp(value, "adaptive")   ? VSYNC_ADAPTIVE
+                                                      : VSYNC_GAME;
             continue;
         }
         option_set(key, value, true);
@@ -1264,7 +1270,8 @@ static void run_game(const struct game *g) {
     /* Timing stats for the log: where a frame's time goes. */
     Uint64 t_run = 0, t_draw = 0, t_swap = 0, t_max = 0, t_gpu = 0, win_start = SDL_GetPerformanceCounter();
     unsigned gpu_samples = 0, late_frames = 0;
-    int swap_interval = vsync_mode == VSYNC_OFF ? 0 : 1;
+    int swap_interval = vsync_mode == VSYNC_OFF || vsync_mode == VSYNC_GAME ? 0 : 1;
+    Uint64 deadline = 0;
     SDL_GL_SetSwapInterval(swap_interval);
     Uint64 frame_start = win_start;
     Uint64 freq = SDL_GetPerformanceFrequency(), last = SDL_GetPerformanceCounter();
@@ -1279,7 +1286,26 @@ static void run_game(const struct game *g) {
             quit_since = 0;
         }
         Uint64 now = SDL_GetPerformanceCounter();
-        if (frame_time_cb_set) frame_time_cb.callback((retro_usec_t)((now - last) * 1000000 / freq));
+        retro_usec_t delta = (retro_usec_t)((now - last) * 1000000 / freq);
+        if (vsync_mode == VSYNC_GAME) {
+            /* Wait for this frame's time, at the game's own rate. */
+            retro_usec_t ref = frame_time_cb_set && frame_time_cb.reference > 0 ? frame_time_cb.reference : 16667;
+            Uint64 period = freq * ref / 1000000;
+            if (!deadline) deadline = now;
+            if (now < deadline) {
+                svcSleepThread((deadline - now) * 1000000000ull / freq);
+                now = SDL_GetPerformanceCounter();
+            } else if (now - deadline > 3 * period) {
+                deadline = now; /* far behind (loading): do not try to catch up */
+            }
+            if (now > deadline + period / 2) late_frames++;
+            deadline += period;
+            /* The core draws a frame when a full reference has passed: give
+             * it exactly that, unless the frame really came late. */
+            delta = (retro_usec_t)((now - last) * 1000000 / freq);
+            if (delta < ref + ref / 2) delta = ref;
+        }
+        if (frame_time_cb_set) frame_time_cb.callback(delta);
         last = now;
         retro_run();
         Uint64 t1 = SDL_GetPerformanceCounter();

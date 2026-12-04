@@ -144,6 +144,62 @@ module Graphics
   end
 end
 
+# Why the game ends: exit calls, $scene set to nil, and the exception if any.
+module Kernel
+  %i[exit exit! abort].each do |m|
+    orig = "nx_trace_#{m}"
+    next if private_method_defined?(orig) || method_defined?(orig)
+    alias_method orig, m
+    define_method(m) do |*a|
+      NXTrace.log("#{m}(#{NXTrace.args(a)}) called from " + (::Thread.current.backtrace || [])[1, 6].to_a.join(" < ")[0, 500])
+      send(orig, *a)
+    end
+    private m
+    module_function m rescue nil
+  end
+end
+begin
+  trace_var(:$scene) do |v|
+    NXTrace.log("$scene = nil from " + (::Thread.current.backtrace || [])[1, 6].to_a.join(" < ")[0, 500]) if v.nil?
+  end
+rescue Exception => e
+  NXTrace.log("trace_var failed: #{e.class}")
+end
+at_exit { NXTrace.log("game ending: #{$!.nil? ? 'no exception' : "#{$!.class}: #{$!.message}"[0, 300]}") }
+
+# Each font name the game asks for, once, and whether the engine has it
+# (missing fonts fall back to the built-in one, or show nothing).
+class Font
+  @nx_trace_seen = {}
+  def self.nx_trace_note(v, how)
+    key = v.inspect
+    return if @nx_trace_seen[key]
+    @nx_trace_seen[key] = true
+    names = v.is_a?(Array) ? v : [v]
+    have = names.map { |n| "#{n.inspect}=#{(Font.exist?(n) rescue '?') ? 'found' : 'MISSING'}" }.join(", ")
+    NXTrace.log("font #{how}: #{have}")
+  rescue Exception => e
+    NXTrace.log("font note failed: #{e.class}")
+  end
+
+  if method_defined?(:name=)
+    alias_method :nx_trace_name_set, :name=
+    def name=(v)
+      Font.nx_trace_note(v, "name")
+      nx_trace_name_set(v)
+    end
+  end
+  class << self
+    if method_defined?(:default_name=)
+      alias_method :nx_trace_default_name_set, :default_name=
+      def default_name=(v)
+        Font.nx_trace_note(v, "default_name")
+        nx_trace_default_name_set(v)
+      end
+    end
+  end
+end
+
 NXTrace.log("trace on")
 begin
   fonts = Dir.glob("Fonts/*").map { |f| "#{File.basename(f)} (#{File.size(f)})" }
