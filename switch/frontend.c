@@ -1,0 +1,892 @@
+/*
+ * mkxp-z NX: a small libretro frontend for the Switch 2 (kaiHEN + libounce).
+ *
+ * It links the mkxp-z libretro core statically, lists the games in
+ * sdmc:/mkxp/games/ and runs the chosen one with SDL2 (window, input, audio)
+ * and OpenGL ES 3 (OunceVK). Everything it writes stays on the SD card, under
+ * sdmc:/mkxp/.
+ *
+ *   sdmc:/mkxp/games/<game>/Game.ini   one folder per game (or a .mkxpz/.zip)
+ *   sdmc:/mkxp/system/mkxp-z/RTP/      RTPs, as in the core's documentation
+ *   sdmc:/mkxp/saves/                  the core's save directory
+ *   sdmc:/mkxp/options.ini             core option overrides: key = value
+ *   sdmc:/mkxp/mkxp.log                the core's and this frontend's log
+ *
+ * Hold + and - together for a second and a half to quit.
+ */
+#include <switch.h>
+
+#include <SDL2/SDL.h>
+#include <SDL2/SDL_ttf.h>
+#include <GLES3/gl3.h>
+
+#include <ctype.h>
+#include <dirent.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+#include "libretro.h"
+
+#define ROOT_DIR "sdmc:/mkxp"
+#define GAMES_DIR ROOT_DIR "/games"
+#define SYSTEM_DIR ROOT_DIR "/system"
+#define SAVES_DIR ROOT_DIR "/saves"
+#define OPTIONS_FILE ROOT_DIR "/options.ini"
+#define LOG_FILE ROOT_DIR "/mkxp.log"
+
+#define MAIN_STACK_SIZE (16 * 1024 * 1024)
+#define QUIT_HOLD_MS 1500
+
+/* ------------------------------------------------------------------ log -- */
+
+static FILE *log_file;
+
+static void log_vprintf(const char *prefix, const char *fmt, va_list ap) {
+    if (!log_file) return;
+    fputs(prefix, log_file);
+    vfprintf(log_file, fmt, ap);
+    fflush(log_file);
+}
+
+static void fe_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    log_vprintf("[frontend] ", fmt, ap);
+    va_end(ap);
+}
+
+static void core_log(enum retro_log_level level, const char *fmt, ...) {
+    static const char *const names[] = {"[debug] ", "[info] ", "[warn] ", "[error] "};
+    va_list ap;
+    va_start(ap, fmt);
+    log_vprintf(level <= RETRO_LOG_ERROR ? names[level] : "[core] ", fmt, ap);
+    va_end(ap);
+}
+
+/* ---------------------------------------------------------- core options -- */
+
+#define MAX_OPTIONS 256
+
+static struct { char *key; char *value; } options[MAX_OPTIONS];
+static int num_options;
+
+static int option_index(const char *key) {
+    for (int i = 0; i < num_options; i++)
+        if (!strcmp(options[i].key, key)) return i;
+    return -1;
+}
+
+static void option_set(const char *key, const char *value, bool override) {
+    int i = option_index(key);
+    if (i >= 0) {
+        if (!override) return;
+        free(options[i].value);
+        options[i].value = strdup(value);
+        return;
+    }
+    if (num_options == MAX_OPTIONS) return;
+    options[num_options].key = strdup(key);
+    options[num_options].value = strdup(value);
+    num_options++;
+}
+
+static char *trim(char *s) {
+    while (isspace((unsigned char)*s)) s++;
+    char *e = s + strlen(s);
+    while (e > s && isspace((unsigned char)e[-1])) *--e = 0;
+    return s;
+}
+
+/* The user's overrides are read first; the core's defaults never replace them. */
+static void load_option_overrides(void) {
+    FILE *f = fopen(OPTIONS_FILE, "r");
+    if (!f) return;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        char *s = trim(line);
+        if (!*s || *s == '#' || *s == ';' || *s == '[') continue;
+        char *eq = strchr(s, '=');
+        if (!eq) continue;
+        *eq = 0;
+        char *value = trim(eq + 1);
+        size_t n = strlen(value);
+        if (n >= 2 && value[0] == '"' && value[n - 1] == '"') {
+            value[n - 1] = 0;
+            value++;
+        }
+        option_set(trim(s), value, true);
+        fe_log("option override: %s = %s\n", trim(s), value);
+    }
+    fclose(f);
+}
+
+/* ------------------------------------------------------------ GL helpers -- */
+
+static const char *const quad_vs =
+    "#version 300 es\n"
+    "layout(location = 0) in vec2 pos;\n"
+    "layout(location = 1) in vec2 uv;\n"
+    "out vec2 v_uv;\n"
+    "void main() { v_uv = uv; gl_Position = vec4(pos, 0.0, 1.0); }\n";
+
+static const char *const quad_fs =
+    "#version 300 es\n"
+    "precision mediump float;\n"
+    "in vec2 v_uv;\n"
+    "uniform sampler2D tex;\n"
+    "uniform vec4 tint;\n"
+    "out vec4 color;\n"
+    "void main() { color = texture(tex, v_uv) * tint; }\n";
+
+static GLuint quad_prog, quad_vbo, quad_vao, white_tex;
+static GLint quad_tint_loc;
+
+static GLuint compile_shader(GLenum type, const char *src) {
+    GLuint s = glCreateShader(type);
+    glShaderSource(s, 1, &src, NULL);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char buf[1024];
+        glGetShaderInfoLog(s, sizeof buf, NULL, buf);
+        fe_log("shader compile error: %s\n", buf);
+    }
+    return s;
+}
+
+static void gl_helpers_init(void) {
+    quad_prog = glCreateProgram();
+    GLuint vs = compile_shader(GL_VERTEX_SHADER, quad_vs);
+    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, quad_fs);
+    glAttachShader(quad_prog, vs);
+    glAttachShader(quad_prog, fs);
+    glLinkProgram(quad_prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    glUseProgram(quad_prog);
+    glUniform1i(glGetUniformLocation(quad_prog, "tex"), 0);
+    quad_tint_loc = glGetUniformLocation(quad_prog, "tint");
+
+    glGenVertexArrays(1, &quad_vao);
+    glGenBuffers(1, &quad_vbo);
+    glBindVertexArray(quad_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, quad_vbo);
+    glBufferData(GL_ARRAY_BUFFER, 16 * sizeof(float), NULL, GL_STREAM_DRAW);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)0);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)(2 * sizeof(float)));
+    glBindVertexArray(0);
+
+    static const uint32_t white = 0xffffffff;
+    glGenTextures(1, &white_tex);
+    glBindTexture(GL_TEXTURE_2D, white_tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &white);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+}
+
+/* Draws a texture over a rectangle in pixels (origin top left) of a screen of
+ * size sw x sh. u0..v1 are the texture coordinates of the top-left and
+ * bottom-right corners. */
+static void draw_quad(GLuint tex, int sw, int sh, float x, float y, float w, float h,
+                      float u0, float v0, float u1, float v1, float r, float g, float b, float a) {
+    float x0 = x / sw * 2.f - 1.f, x1 = (x + w) / sw * 2.f - 1.f;
+    float y0 = 1.f - y / sh * 2.f, y1 = 1.f - (y + h) / sh * 2.f;
+    const float verts[16] = {
+        x0, y0, u0, v0,
+        x1, y0, u1, v0,
+        x0, y1, u0, v1,
+        x1, y1, u1, v1,
+    };
+    glUseProgram(quad_prog);
+    glUniform4f(quad_tint_loc, r, g, b, a);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glBindVertexArray(quad_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, quad_vbo);
+    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof verts, verts);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glBindVertexArray(0);
+}
+
+/* State the core may have left set that would hide our quad. */
+static void reset_draw_state(int sw, int sh) {
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, sw, sh);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_CULL_FACE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glBindSampler(0, 0);
+}
+
+/* ---------------------------------------------------------------- window -- */
+
+static SDL_Window *window;
+static SDL_GLContext gl_context;
+static int screen_w, screen_h;
+
+static bool video_init(void) {
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+
+    window = SDL_CreateWindow("mkxp-z", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1920, 1080,
+                              SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN);
+    if (!window) {
+        fe_log("SDL_CreateWindow: %s\n", SDL_GetError());
+        return false;
+    }
+    gl_context = SDL_GL_CreateContext(window);
+    if (!gl_context) {
+        /* Try ES 3.0 if 3.2 is refused. */
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+        gl_context = SDL_GL_CreateContext(window);
+    }
+    if (!gl_context) {
+        fe_log("SDL_GL_CreateContext: %s\n", SDL_GetError());
+        return false;
+    }
+    SDL_GL_MakeCurrent(window, gl_context);
+    SDL_GL_SetSwapInterval(1);
+    SDL_GL_GetDrawableSize(window, &screen_w, &screen_h);
+    fe_log("GL: %s / %s / %s, drawable %dx%d\n", glGetString(GL_VENDOR), glGetString(GL_RENDERER),
+           glGetString(GL_VERSION), screen_w, screen_h);
+    gl_helpers_init();
+    return true;
+}
+
+/* ----------------------------------------------------------------- input -- */
+
+/* SDL2's Switch joystick button numbers. */
+enum {
+    NX_A, NX_B, NX_X, NX_Y, NX_LSTICK, NX_RSTICK, NX_L, NX_R, NX_ZL, NX_ZR,
+    NX_PLUS, NX_MINUS, NX_DLEFT, NX_DUP, NX_DRIGHT, NX_DDOWN,
+};
+
+static const struct { int nx; unsigned retro; } button_map[] = {
+    {NX_A, RETRO_DEVICE_ID_JOYPAD_A},          {NX_B, RETRO_DEVICE_ID_JOYPAD_B},
+    {NX_X, RETRO_DEVICE_ID_JOYPAD_X},          {NX_Y, RETRO_DEVICE_ID_JOYPAD_Y},
+    {NX_LSTICK, RETRO_DEVICE_ID_JOYPAD_L3},    {NX_RSTICK, RETRO_DEVICE_ID_JOYPAD_R3},
+    {NX_L, RETRO_DEVICE_ID_JOYPAD_L},          {NX_R, RETRO_DEVICE_ID_JOYPAD_R},
+    {NX_ZL, RETRO_DEVICE_ID_JOYPAD_L2},        {NX_ZR, RETRO_DEVICE_ID_JOYPAD_R2},
+    {NX_PLUS, RETRO_DEVICE_ID_JOYPAD_START},   {NX_MINUS, RETRO_DEVICE_ID_JOYPAD_SELECT},
+    {NX_DLEFT, RETRO_DEVICE_ID_JOYPAD_LEFT},   {NX_DUP, RETRO_DEVICE_ID_JOYPAD_UP},
+    {NX_DRIGHT, RETRO_DEVICE_ID_JOYPAD_RIGHT}, {NX_DDOWN, RETRO_DEVICE_ID_JOYPAD_DOWN},
+};
+
+#define MAX_PADS 4
+#define STICK_DEADZONE 12000
+
+static SDL_Joystick *pads[MAX_PADS];
+static uint16_t pad_state[MAX_PADS];
+static int16_t pad_axes[MAX_PADS][4];
+
+static void input_open(void) {
+    SDL_JoystickEventState(SDL_ENABLE);
+    for (int i = 0; i < MAX_PADS && i < SDL_NumJoysticks(); i++) pads[i] = SDL_JoystickOpen(i);
+}
+
+static void input_poll(void) {
+    SDL_JoystickUpdate();
+    for (int p = 0; p < MAX_PADS; p++) {
+        uint16_t s = 0;
+        if (pads[p]) {
+            for (size_t i = 0; i < sizeof button_map / sizeof *button_map; i++)
+                if (SDL_JoystickGetButton(pads[p], button_map[i].nx)) s |= 1u << button_map[i].retro;
+            for (int a = 0; a < 4; a++) pad_axes[p][a] = SDL_JoystickGetAxis(pads[p], a);
+            /* The left stick also works as the d-pad: RGSS games only read directions. */
+            if (pad_axes[p][0] < -STICK_DEADZONE) s |= 1u << RETRO_DEVICE_ID_JOYPAD_LEFT;
+            if (pad_axes[p][0] > STICK_DEADZONE) s |= 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT;
+            if (pad_axes[p][1] < -STICK_DEADZONE) s |= 1u << RETRO_DEVICE_ID_JOYPAD_UP;
+            if (pad_axes[p][1] > STICK_DEADZONE) s |= 1u << RETRO_DEVICE_ID_JOYPAD_DOWN;
+        }
+        pad_state[p] = s;
+    }
+}
+
+static bool held(unsigned retro_id) {
+    return pad_state[0] & (1u << retro_id);
+}
+
+/* --------------------------------------------------------- libretro glue -- */
+
+static struct retro_hw_render_callback hw_render;
+static bool hw_render_set;
+static GLuint fbo, fbo_tex, fbo_depth;
+static int fbo_w, fbo_h;
+static struct retro_system_av_info av_info;
+static struct retro_frame_time_callback frame_time_cb;
+static bool frame_time_cb_set;
+static bool core_wants_shutdown;
+static int last_frame_w, last_frame_h;
+static bool have_frame;
+
+static uintptr_t get_current_framebuffer(void) {
+    return fbo;
+}
+
+static retro_proc_address_t get_proc_address(const char *sym) {
+    return (retro_proc_address_t)SDL_GL_GetProcAddress(sym);
+}
+
+static void fbo_create(int w, int h) {
+    if (fbo && w <= fbo_w && h <= fbo_h) return;
+    if (fbo) {
+        glDeleteFramebuffers(1, &fbo);
+        glDeleteTextures(1, &fbo_tex);
+        if (fbo_depth) glDeleteRenderbuffers(1, &fbo_depth);
+        fbo_depth = 0;
+    }
+    fbo_w = w;
+    fbo_h = h;
+    glGenTextures(1, &fbo_tex);
+    glBindTexture(GL_TEXTURE_2D, fbo_tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fbo_tex, 0);
+    if (hw_render.depth || hw_render.stencil) {
+        glGenRenderbuffers(1, &fbo_depth);
+        glBindRenderbuffer(GL_RENDERBUFFER, fbo_depth);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, fbo_depth);
+    }
+    GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (status != GL_FRAMEBUFFER_COMPLETE) fe_log("FBO %dx%d incomplete: 0x%x\n", w, h, status);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    fe_log("FBO %dx%d\n", w, h);
+}
+
+static bool accept_hw_render(struct retro_hw_render_callback *cb) {
+    switch (cb->context_type) {
+    case RETRO_HW_CONTEXT_OPENGLES3:
+    case RETRO_HW_CONTEXT_OPENGLES2:
+        break;
+    case RETRO_HW_CONTEXT_OPENGLES_VERSION:
+        if (cb->version_major != 3 || cb->version_minor > 2) return false;
+        break;
+    default:
+        return false;
+    }
+    cb->get_current_framebuffer = get_current_framebuffer;
+    cb->get_proc_address = get_proc_address;
+    hw_render = *cb;
+    hw_render_set = true;
+    fe_log("HW render: type %d, GLES %u.%u, depth %d, stencil %d\n", cb->context_type, cb->version_major,
+           cb->version_minor, cb->depth, cb->stencil);
+    return true;
+}
+
+static void set_option_defaults_v2(const struct retro_core_options_v2 *opts) {
+    if (!opts || !opts->definitions) return;
+    for (const struct retro_core_option_v2_definition *d = opts->definitions; d->key; d++) {
+        const char *def = d->default_value ? d->default_value : d->values[0].value;
+        if (def) option_set(d->key, def, false);
+    }
+}
+
+static void set_option_defaults_v1(const struct retro_core_option_definition *d) {
+    for (; d && d->key; d++) {
+        const char *def = d->default_value ? d->default_value : d->values[0].value;
+        if (def) option_set(d->key, def, false);
+    }
+}
+
+static void set_variables(const struct retro_variable *v) {
+    for (; v && v->key; v++) {
+        /* "Description; first|second|..." : the first value is the default. */
+        const char *semi = v->value ? strchr(v->value, ';') : NULL;
+        if (!semi) continue;
+        semi++;
+        while (*semi == ' ') semi++;
+        char buf[256];
+        size_t n = strcspn(semi, "|");
+        if (n >= sizeof buf) n = sizeof buf - 1;
+        memcpy(buf, semi, n);
+        buf[n] = 0;
+        option_set(v->key, buf, false);
+    }
+}
+
+static bool environment(unsigned cmd, void *data) {
+    switch (cmd) {
+    case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+        ((struct retro_log_callback *)data)->log = core_log;
+        return true;
+    case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+        *(const char **)data = SYSTEM_DIR;
+        return true;
+    case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+        *(const char **)data = SAVES_DIR;
+        return true;
+    case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
+        *(unsigned *)data = 2;
+        return true;
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+        set_option_defaults_v2((const struct retro_core_options_v2 *)data);
+        return true;
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
+        set_option_defaults_v1((const struct retro_core_option_definition *)data);
+        return true;
+    case RETRO_ENVIRONMENT_SET_VARIABLES:
+        set_variables((const struct retro_variable *)data);
+        return true;
+    case RETRO_ENVIRONMENT_GET_VARIABLE: {
+        struct retro_variable *v = data;
+        int i = option_index(v->key);
+        v->value = i >= 0 ? options[i].value : NULL;
+        return i >= 0;
+    }
+    case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+        *(bool *)data = false;
+        return true;
+    case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+        return *(const enum retro_pixel_format *)data == RETRO_PIXEL_FORMAT_XRGB8888;
+    case RETRO_ENVIRONMENT_SET_HW_RENDER:
+        return accept_hw_render(data);
+    case RETRO_ENVIRONMENT_GET_CAN_DUPE:
+        *(bool *)data = true;
+        return true;
+    case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
+        return true;
+    case RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK:
+        frame_time_cb = *(const struct retro_frame_time_callback *)data;
+        frame_time_cb_set = frame_time_cb.callback != NULL;
+        return true;
+    case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
+        av_info = *(const struct retro_system_av_info *)data;
+        if (hw_render_set && fbo) fbo_create(av_info.geometry.max_width, av_info.geometry.max_height);
+        return true;
+    case RETRO_ENVIRONMENT_SET_GEOMETRY:
+        av_info.geometry = *(const struct retro_game_geometry *)data;
+        return true;
+    case RETRO_ENVIRONMENT_GET_TARGET_REFRESH_RATE:
+        *(float *)data = 60.0f;
+        return true;
+    case RETRO_ENVIRONMENT_SET_MESSAGE:
+        fe_log("message: %s\n", ((const struct retro_message *)data)->msg);
+        return true;
+    case RETRO_ENVIRONMENT_SET_MESSAGE_EXT:
+        fe_log("message: %s\n", ((const struct retro_message_ext *)data)->msg);
+        return true;
+    case RETRO_ENVIRONMENT_SHUTDOWN:
+        core_wants_shutdown = true;
+        return true;
+    default:
+        /* VFS, audio callback, keyboard, language, power...: not provided,
+         * the core falls back on its own. */
+        return false;
+    }
+}
+
+static void video_refresh(const void *data, unsigned width, unsigned height, size_t pitch) {
+    (void)pitch;
+    if (data == RETRO_HW_FRAME_BUFFER_VALID) {
+        last_frame_w = width;
+        last_frame_h = height;
+        have_frame = true;
+    }
+    /* NULL: the frame is a dupe, the last one is shown again. Software
+     * frames are not supported (the core needs GL). */
+}
+
+static void present_frame(void) {
+    reset_draw_state(screen_w, screen_h);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (have_frame && last_frame_w > 0 && last_frame_h > 0) {
+        /* Keep the aspect ratio, as large as the screen allows. */
+        float aspect = av_info.geometry.aspect_ratio > 0 ? av_info.geometry.aspect_ratio
+                                                         : (float)last_frame_w / last_frame_h;
+        float w = screen_w, h = w / aspect;
+        if (h > screen_h) {
+            h = screen_h;
+            w = h * aspect;
+        }
+        float u1 = (float)last_frame_w / fbo_w, v1 = (float)last_frame_h / fbo_h;
+        /* bottom_left_origin: row 0 of the texture is the bottom of the image. */
+        float vt = hw_render.bottom_left_origin ? v1 : 0.f, vb = hw_render.bottom_left_origin ? 0.f : v1;
+        draw_quad(fbo_tex, screen_w, screen_h, (screen_w - w) / 2, (screen_h - h) / 2, w, h, 0.f, vt, u1, vb,
+                  1, 1, 1, 1);
+    }
+    SDL_GL_SwapWindow(window);
+}
+
+/* ----------------------------------------------------------------- audio -- */
+
+static SDL_AudioDeviceID audio_dev;
+static int audio_rate;
+
+static void audio_open(int rate) {
+    SDL_AudioSpec want = {0}, have;
+    want.freq = rate;
+    want.format = AUDIO_S16SYS;
+    want.channels = 2;
+    want.samples = 1024;
+    audio_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (!audio_dev) {
+        fe_log("SDL_OpenAudioDevice: %s\n", SDL_GetError());
+        return;
+    }
+    audio_rate = have.freq;
+    fe_log("audio: %d Hz (core %d Hz)\n", have.freq, rate);
+    SDL_PauseAudioDevice(audio_dev, 0);
+}
+
+static size_t audio_batch(const int16_t *data, size_t frames) {
+    if (!audio_dev) return frames;
+    /* Drop what would pile up beyond 150 ms: the video clock leads. */
+    if (SDL_GetQueuedAudioSize(audio_dev) < (Uint32)(audio_rate * 4 * 150 / 1000))
+        SDL_QueueAudio(audio_dev, data, frames * 4);
+    return frames;
+}
+
+static void audio_sample(int16_t left, int16_t right) {
+    int16_t s[2] = {left, right};
+    audio_batch(s, 1);
+}
+
+static void input_poll_cb(void) {
+}
+
+static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id) {
+    if (port >= MAX_PADS) return 0;
+    switch (device) {
+    case RETRO_DEVICE_JOYPAD:
+        if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return pad_state[port];
+        return id < 16 ? (pad_state[port] >> id) & 1 : 0;
+    case RETRO_DEVICE_ANALOG:
+        if (index > RETRO_DEVICE_INDEX_ANALOG_RIGHT || id > RETRO_DEVICE_ID_ANALOG_Y) return 0;
+        return pad_axes[port][index * 2 + id];
+    default:
+        return 0;
+    }
+}
+
+/* ------------------------------------------------------------ game list -- */
+
+#define MAX_GAMES 256
+
+struct game {
+    char title[128];
+    char path[512]; /* what retro_load_game gets */
+};
+
+static struct game games[MAX_GAMES];
+static int num_games;
+
+static bool has_ext(const char *name, const char *ext) {
+    size_t n = strlen(name), e = strlen(ext);
+    return n > e && !strcasecmp(name + n - e, ext);
+}
+
+/* Title= from Game.ini, as the window title of the original game. */
+static void read_ini_title(const char *ini, char *out, size_t out_size) {
+    FILE *f = fopen(ini, "r");
+    if (!f) return;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        char *s = trim(line);
+        if (!strncasecmp(s, "Title", 5)) {
+            char *eq = strchr(s, '=');
+            if (eq && *trim(eq + 1)) {
+                snprintf(out, out_size, "%s", trim(eq + 1));
+                break;
+            }
+        }
+    }
+    fclose(f);
+}
+
+static int game_cmp(const void *a, const void *b) {
+    return strcasecmp(((const struct game *)a)->title, ((const struct game *)b)->title);
+}
+
+static void scan_games(void) {
+    num_games = 0;
+    DIR *d = opendir(GAMES_DIR);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) && num_games < MAX_GAMES) {
+        if (e->d_name[0] == '.') continue;
+        struct game *g = &games[num_games];
+        char full[512];
+        snprintf(full, sizeof full, GAMES_DIR "/%s", e->d_name);
+        struct stat st;
+        if (stat(full, &st)) continue;
+        if (S_ISDIR(st.st_mode)) {
+            /* Find Game.ini whatever its case. */
+            DIR *gd = opendir(full);
+            if (!gd) continue;
+            struct dirent *ge;
+            bool found = false;
+            while ((ge = readdir(gd))) {
+                if (!strcasecmp(ge->d_name, "Game.ini")) {
+                    snprintf(g->path, sizeof g->path, "%s/%s", full, ge->d_name);
+                    found = true;
+                    break;
+                }
+            }
+            closedir(gd);
+            if (!found) continue;
+            snprintf(g->title, sizeof g->title, "%s", e->d_name);
+            read_ini_title(g->path, g->title, sizeof g->title);
+        } else if (has_ext(e->d_name, ".mkxpz") || has_ext(e->d_name, ".zip")) {
+            snprintf(g->path, sizeof g->path, "%s", full);
+            snprintf(g->title, sizeof g->title, "%s", e->d_name);
+        } else {
+            continue;
+        }
+        num_games++;
+    }
+    closedir(d);
+    qsort(games, num_games, sizeof *games, game_cmp);
+}
+
+/* --------------------------------------------------------------- menu UI -- */
+
+static TTF_Font *font, *font_small;
+
+static bool fonts_open(void) {
+    if (TTF_Init() < 0) return false;
+    PlFontData data = {0};
+    if (R_FAILED(plInitialize(PlServiceType_User)) ||
+        R_FAILED(plGetSharedFontByType(&data, PlSharedFontType_Standard)) || !data.address) {
+        fe_log("system font unavailable\n");
+        return false;
+    }
+    font = TTF_OpenFontRW(SDL_RWFromConstMem(data.address, data.size), 1, 40);
+    font_small = TTF_OpenFontRW(SDL_RWFromConstMem(data.address, data.size), 1, 28);
+    return font && font_small;
+}
+
+/* Renders a line of text to a texture; returns its size in w, h. */
+static GLuint text_texture(TTF_Font *f, const char *text, int *w, int *h) {
+    SDL_Color white = {255, 255, 255, 255};
+    SDL_Surface *s = TTF_RenderUTF8_Blended(f, *text ? text : " ", white);
+    if (!s) return 0;
+    SDL_Surface *c = SDL_ConvertSurfaceFormat(s, SDL_PIXELFORMAT_ABGR8888, 0); /* RGBA bytes */
+    SDL_FreeSurface(s);
+    if (!c) return 0;
+    GLuint tex;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, c->pitch / 4);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, c->w, c->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, c->pixels);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    *w = c->w;
+    *h = c->h;
+    SDL_FreeSurface(c);
+    return tex;
+}
+
+static void draw_text(TTF_Font *f, const char *text, float x, float y, float r, float g, float b) {
+    int w, h;
+    GLuint tex = text_texture(f, text, &w, &h);
+    if (!tex) return;
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    draw_quad(tex, screen_w, screen_h, x, y, w, h, 0, 0, 1, 1, r, g, b, 1);
+    glDisable(GL_BLEND);
+    glDeleteTextures(1, &tex);
+}
+
+static void draw_rect(float x, float y, float w, float h, float r, float g, float b, float a) {
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    draw_quad(white_tex, screen_w, screen_h, x, y, w, h, 0, 0, 1, 1, r, g, b, a);
+    glDisable(GL_BLEND);
+}
+
+static bool pump_events(void) {
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev))
+        if (ev.type == SDL_QUIT) return false;
+    return appletMainLoop();
+}
+
+/* Returns the index of the chosen game, or -1 to quit. */
+static int menu(void) {
+    int sel = 0, top = 0;
+    uint16_t prev = 0xffff; /* ignore buttons held at start */
+    Uint32 repeat_at = 0;
+    const int rows = (screen_h - 260) / 60;
+    for (;;) {
+        if (!pump_events()) return -1;
+        input_poll();
+        uint16_t now = pad_state[0], pressed = now & ~prev;
+        Uint32 t = SDL_GetTicks();
+        bool up = pressed & (1u << RETRO_DEVICE_ID_JOYPAD_UP), down = pressed & (1u << RETRO_DEVICE_ID_JOYPAD_DOWN);
+        if (now & ((1u << RETRO_DEVICE_ID_JOYPAD_UP) | (1u << RETRO_DEVICE_ID_JOYPAD_DOWN))) {
+            if (pressed) repeat_at = t + 400;
+            else if (t >= repeat_at) {
+                up = held(RETRO_DEVICE_ID_JOYPAD_UP);
+                down = held(RETRO_DEVICE_ID_JOYPAD_DOWN);
+                repeat_at = t + 80;
+            }
+        }
+        prev = now;
+        if (num_games) {
+            if (up) sel = (sel + num_games - 1) % num_games;
+            if (down) sel = (sel + 1) % num_games;
+            if (pressed & (1u << RETRO_DEVICE_ID_JOYPAD_A)) return sel;
+        }
+        if (pressed & (1u << RETRO_DEVICE_ID_JOYPAD_Y)) {
+            scan_games();
+            sel = top = 0;
+        }
+        if (pressed & (1u << RETRO_DEVICE_ID_JOYPAD_START)) return -1;
+        if (sel < top) top = sel;
+        if (sel >= top + rows) top = sel - rows + 1;
+
+        reset_draw_state(screen_w, screen_h);
+        glClearColor(0.08f, 0.09f, 0.13f, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        draw_text(font, "mkxp-z NX", 80, 50, 1, 1, 1);
+        draw_rect(80, 120, screen_w - 160, 3, 0.9f, 0.3f, 0.3f, 1);
+        if (!num_games) {
+            draw_text(font_small, "Aucun jeu dans sdmc:/mkxp/games/", 80, 170, 1, 1, 1);
+            draw_text(font_small, "Un dossier par jeu (avec Game.ini), ou une archive .mkxpz / .zip.", 80, 220,
+                      0.7f, 0.7f, 0.7f);
+        }
+        for (int i = top; i < num_games && i < top + rows; i++) {
+            float y = 150 + (i - top) * 60;
+            if (i == sel) draw_rect(70, y - 4, screen_w - 140, 56, 0.9f, 0.3f, 0.3f, 0.35f);
+            draw_text(font, games[i].title, 90, y, 1, 1, 1);
+        }
+        draw_text(font_small, "A : jouer    Y : actualiser    + : quitter    (en jeu : maintenir + et - pour quitter)",
+                  80, screen_h - 70, 0.7f, 0.7f, 0.7f);
+        SDL_GL_SwapWindow(window);
+    }
+}
+
+/* ------------------------------------------------------------------ run -- */
+
+static void run_game(const struct game *g) {
+    fe_log("loading %s (%s)\n", g->title, g->path);
+    struct retro_game_info info = {g->path, NULL, 0, NULL};
+    if (!retro_load_game(&info)) {
+        fe_log("retro_load_game failed\n");
+        return;
+    }
+    retro_get_system_av_info(&av_info);
+    fe_log("av: %ux%u (max %ux%u), %.2f fps, %.0f Hz\n", av_info.geometry.base_width, av_info.geometry.base_height,
+           av_info.geometry.max_width, av_info.geometry.max_height, av_info.timing.fps, av_info.timing.sample_rate);
+    if (!hw_render_set) {
+        fe_log("the core did not ask for GL\n");
+        retro_unload_game();
+        return;
+    }
+    fbo_create(av_info.geometry.max_width ? av_info.geometry.max_width : 640,
+               av_info.geometry.max_height ? av_info.geometry.max_height : 480);
+    if (hw_render.context_reset) hw_render.context_reset();
+    audio_open(av_info.timing.sample_rate > 0 ? (int)av_info.timing.sample_rate : 44100);
+
+    Uint64 freq = SDL_GetPerformanceFrequency(), last = SDL_GetPerformanceCounter();
+    Uint32 quit_since = 0;
+    while (!core_wants_shutdown && pump_events()) {
+        input_poll();
+        if (held(RETRO_DEVICE_ID_JOYPAD_START) && held(RETRO_DEVICE_ID_JOYPAD_SELECT)) {
+            if (!quit_since) quit_since = SDL_GetTicks();
+            else if (SDL_GetTicks() - quit_since >= QUIT_HOLD_MS) break;
+        } else {
+            quit_since = 0;
+        }
+        Uint64 now = SDL_GetPerformanceCounter();
+        if (frame_time_cb_set) frame_time_cb.callback((retro_usec_t)((now - last) * 1000000 / freq));
+        last = now;
+        retro_run();
+        present_frame();
+    }
+    fe_log("leaving the game\n");
+    retro_unload_game();
+    if (audio_dev) SDL_CloseAudioDevice(audio_dev);
+    audio_dev = 0;
+}
+
+static int real_main(void) {
+    mkdir(ROOT_DIR, 0777);
+    mkdir(GAMES_DIR, 0777);
+    mkdir(SYSTEM_DIR, 0777);
+    mkdir(SAVES_DIR, 0777);
+    log_file = fopen(LOG_FILE, "w");
+    fe_log("mkxp-z NX starting\n");
+
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK) < 0) {
+        fe_log("SDL_Init: %s\n", SDL_GetError());
+        return 1;
+    }
+    if (!video_init() || !fonts_open()) {
+        SDL_Quit();
+        return 1;
+    }
+    input_open();
+    load_option_overrides();
+
+    retro_set_environment(environment);
+    retro_set_video_refresh(video_refresh);
+    retro_set_audio_sample(audio_sample);
+    retro_set_audio_sample_batch(audio_batch);
+    retro_set_input_poll(input_poll_cb);
+    retro_set_input_state(input_state_cb);
+    retro_init();
+    for (unsigned p = 0; p < MAX_PADS; p++) retro_set_controller_port_device(p, RETRO_DEVICE_JOYPAD);
+
+    scan_games();
+    int choice = menu();
+    /* One game per launch: the core is not made to be loaded twice in a process. */
+    if (choice >= 0) run_game(&games[choice]);
+
+    retro_deinit();
+    TTF_Quit();
+    plExit();
+    SDL_Quit();
+    fe_log("bye\n");
+    if (log_file) fclose(log_file);
+    return 0;
+}
+
+/* The core runs a Ruby VM translated from WebAssembly: its calls nest deeply,
+ * more than the main thread's stack allows. Everything runs on a thread with
+ * a large stack. */
+static int main_result;
+
+static void *main_thread(void *arg) {
+    (void)arg;
+    main_result = real_main();
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, MAIN_STACK_SIZE);
+    pthread_t t;
+    if (pthread_create(&t, &attr, main_thread, NULL)) return real_main();
+    pthread_join(t, NULL);
+    return main_result;
+}

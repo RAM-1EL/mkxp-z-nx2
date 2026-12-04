@@ -1,0 +1,19 @@
+# Meson cross file for the mkxp-z libretro core on the Switch 2 (libounce).
+# libretro/meson-switch.txt with the Switch 2 CPU (switch2_cpu.mk) and the
+# flags a static-PIE NRO needs.
+[binaries]
+c = '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-gcc'
+cpp = '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++'
+ar = '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-ar'
+strip = '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-strip'
+cmake = 'cmake'
+
+[built-in options]
+c_args = ['-mcpu=cortex-a78c+crypto', '-mtp=soft', '-fPIE', '-ffunction-sections', '-fdata-sections', '-D__SWITCH__', '-D__SWITCH2__', '-isystem', '/opt/devkitpro/libounce/include']
+cpp_args = ['-mcpu=cortex-a78c+crypto', '-mtp=soft', '-fPIE', '-ffunction-sections', '-fdata-sections', '-D__SWITCH__', '-D__SWITCH2__', '-isystem', '/opt/devkitpro/libounce/include']
+
+[host_machine]
+system = 'none'
+cpu_family = 'aarch64'
+cpu = 'cortex-a78c'
+endian = 'little'
