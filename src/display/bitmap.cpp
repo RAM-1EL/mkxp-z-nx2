@@ -885,6 +885,67 @@ struct BitmapOpenHandler : FileSystem::OpenHandler
     }
 };
 
+#if defined(MKXPZ_RETRO) && defined(__SWITCH__)
+/*
+ * mkxp-z NX: decoded images of the game's files, by path, most recently
+ * used first, up to DECODED_CACHE_BYTES. Games reload the same images often
+ * (message box frames each time a box opens; Xenoverse's characters standing
+ * in grass every frame), and on the Switch reading them from a zip on the SD
+ * card and decoding the PNG costs milliseconds each. Files under /Save are
+ * not cached, as the game can rewrite them.
+ */
+#include <list>
+#include <unordered_map>
+
+namespace {
+    struct DecodedImage {
+        std::string path;
+        int width, height;
+        std::vector<uint8_t> pixels; // RGBA
+    };
+
+    const size_t DECODED_CACHE_BYTES = 64 * 1024 * 1024;
+    const size_t DECODED_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+    std::list<DecodedImage> decoded_list;
+    std::unordered_map<std::string, std::list<DecodedImage>::iterator> decoded_index;
+    size_t decoded_bytes = 0;
+
+    bool decoded_cacheable(const std::string &path) {
+        return path.compare(0, 5, "/Save") != 0;
+    }
+
+    // A copy of the cached pixels (the bitmap takes ownership), or nullptr.
+    stbi_uc *decoded_get(const std::string &path, int &width, int &height) {
+        auto it = decoded_index.find(path);
+        if (it == decoded_index.end())
+            return nullptr;
+        decoded_list.splice(decoded_list.begin(), decoded_list, it->second);
+        const DecodedImage &img = *it->second;
+        stbi_uc *copy = (stbi_uc *)STBI_MALLOC(img.pixels.size());
+        if (copy == nullptr)
+            return nullptr;
+        std::memcpy(copy, img.pixels.data(), img.pixels.size());
+        width = img.width;
+        height = img.height;
+        return copy;
+    }
+
+    void decoded_put(const std::string &path, const stbi_uc *pixels, int width, int height) {
+        size_t size = (size_t)4 * (size_t)width * (size_t)height;
+        if (size == 0 || size > DECODED_IMAGE_MAX_BYTES || decoded_index.count(path))
+            return;
+        while (decoded_bytes + size > DECODED_CACHE_BYTES && !decoded_list.empty()) {
+            decoded_bytes -= decoded_list.back().pixels.size();
+            decoded_index.erase(decoded_list.back().path);
+            decoded_list.pop_back();
+        }
+        decoded_list.push_front({path, width, height, std::vector<uint8_t>(pixels, pixels + size)});
+        decoded_index[path] = decoded_list.begin();
+        decoded_bytes += size;
+    }
+}
+#endif // MKXPZ_RETRO && __SWITCH__
+
 Bitmap::Bitmap(Exception &exception, const char *filename, bool useDiff) :
 #ifdef MKXPZ_RETRO
     id(next_id++),
@@ -924,6 +985,23 @@ void Bitmap::initFromFilename(Exception &exception, const char *filename, bool u
         }
     }
 #endif // MKXPZ_RETRO
+
+#if defined(MKXPZ_RETRO) && defined(__SWITCH__)
+    std::string decodedPath = mkxp_retro::fs->normalize(filename, false, true);
+    if (decoded_cacheable(decodedPath)) {
+        int width, height;
+        stbi_uc *pixels = decoded_get(decodedPath, width, height);
+        if (pixels != nullptr) {
+            SDL_Surface *imgSurf = new SDL_Surface;
+            imgSurf->pixels = pixels;
+            imgSurf->w = width;
+            imgSurf->h = height;
+            GUARD(initFromSurface(exception, imgSurf, hiresBitmap, hiresBitmap && hiresBitmap->isMega(), useDiff));
+            p->path = decodedPath;
+            return;
+        }
+    }
+#endif // MKXPZ_RETRO && __SWITCH__
 
     BitmapOpenHandler handler;
 #ifdef MKXPZ_RETRO
@@ -1082,6 +1160,10 @@ void Bitmap::initFromFilename(Exception &exception, const char *filename, bool u
     imgSurf->pixels = handler.image;
     imgSurf->w = handler.width;
     imgSurf->h = handler.height;
+#ifdef __SWITCH__
+    if (decoded_cacheable(decodedPath))
+        decoded_put(decodedPath, handler.image, handler.width, handler.height);
+#endif // __SWITCH__
 #else
     SDL_Surface *imgSurf = handler.surface;
 #endif // MKXPZ_RETRO

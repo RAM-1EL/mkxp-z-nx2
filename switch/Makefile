@@ -44,7 +44,11 @@ $(BUILD):
 $(BUILD)/nx_trace_rb.h: nx_trace.rb | $(BUILD)
 	cd $(dir $<) && xxd -i $(notdir $<) > $(abspath $@)
 
-$(BUILD)/frontend.o: frontend.c iobuf.h $(BUILD)/nx_trace_rb.h | $(BUILD)
+# nx_compat.rb, the Ruby 1.8 compatibility preload (frontend_compat = on).
+$(BUILD)/nx_compat_rb.h: nx_compat.rb | $(BUILD)
+	cd $(dir $<) && xxd -i $(notdir $<) > $(abspath $@)
+
+$(BUILD)/frontend.o: frontend.c iobuf.h $(BUILD)/nx_trace_rb.h $(BUILD)/nx_compat_rb.h | $(BUILD)
 	$(CC) $(CFLAGS) -I$(BUILD) -c $< -o $@
 
 $(BUILD)/iobuf.o: iobuf.c iobuf.h | $(BUILD)

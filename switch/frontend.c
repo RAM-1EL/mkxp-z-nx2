@@ -35,6 +35,7 @@
 #include "libretro.h"
 #include "iobuf.h"
 #include "nx_trace_rb.h" /* nx_trace_rb, nx_trace_rb_len */
+#include "nx_compat_rb.h" /* nx_compat_rb, nx_compat_rb_len */
 
 #define ROOT_DIR "sdmc:/mkxp"
 #define GAMES_DIR ROOT_DIR "/games"
@@ -123,6 +124,13 @@ enum { VSYNC_ADAPTIVE, VSYNC_ON, VSYNC_OFF, VSYNC_GAME };
 static int vsync_mode = VSYNC_GAME;
 static bool gpu_timing;
 static bool trace_on;
+/* frontend_compat = on (default) | off: the Ruby 1.8 compatibility preload
+ * (switch/nx_compat.rb). */
+static bool compat_on = true;
+/* frontend_filter = sharp (default) | linear | nearest: how the game frame
+ * is scaled to the screen. sharp: whole pixels, blended only on their edges. */
+enum { FILTER_SHARP, FILTER_LINEAR, FILTER_NEAREST };
+static int filter_mode = FILTER_SHARP;
 /* frontend_cpu_boost = loading (default) | always | off: the system's
  * FastLoad mode (higher CPU clock, GPU at its minimum, which 640x480 2D
  * does not mind). "loading" turns it on when a frame takes over 50 ms and
@@ -216,39 +224,53 @@ int __wrap_PHYSFS_close(PHYSFS_File *f) {
     return __real_PHYSFS_close(f);
 }
 
-/* frontend_trace = on: writes the trace preload script (switch/nx_trace.rb)
- * where the core looks for user preloads, and enables it; its lines go to
- * the log. Off: the script stays but is disabled. */
-#define TRACE_SCRIPT "nx_trace.rb"
+/* Preload scripts of ours, run by the core before the game's scripts: each is
+ * written where the core looks for user preloads and enabled with its core
+ * option (mkxp-z_preload-<hex of the file name>); when off, the file stays
+ * but is disabled.
+ * frontend_trace = on: switch/nx_trace.rb, whose lines go to the log.
+ * frontend_compat = on (default): switch/nx_compat.rb, Ruby 1.8 fixes. */
 #define PRELOAD_DIR SYSTEM_DIR "/mkxp-z/Scripts/Preload"
 
-static void setup_trace(void) {
-    char key[64] = "mkxp-z_preload-";
+static void setup_preload(const char *name, bool on, const char *prefix, const unsigned char *data, unsigned len) {
+    char key[96] = "mkxp-z_preload-";
     static const char hex[] = "0123456789abcdef";
-    for (const char *c = TRACE_SCRIPT; *c; c++) {
+    for (const char *c = name; *c && strlen(key) + 3 < sizeof key; c++) {
         size_t n = strlen(key);
         key[n] = hex[(unsigned char)*c / 16];
         key[n + 1] = hex[(unsigned char)*c % 16];
         key[n + 2] = 0;
     }
-    if (trace_on) {
+    if (on) {
+        char path[256];
         mkdir(SYSTEM_DIR "/mkxp-z", 0777);
         mkdir(SYSTEM_DIR "/mkxp-z/Scripts", 0777);
         mkdir(PRELOAD_DIR, 0777);
-        FILE *f = fopen(PRELOAD_DIR "/" TRACE_SCRIPT, "wb");
+        snprintf(path, sizeof path, "%s/%s", PRELOAD_DIR, name);
+        FILE *f = fopen(path, "wb");
         if (f) {
-            /* frontend_trace_after = <part of an image name>: every engine call
-             * is logged once the game loads that image. */
-            fprintf(f, "NX_TRACE_AFTER = \"");
-            for (const char *c = trace_after; *c; c++)
-                if (*c != '"' && *c != '\\' && *c != '#') fputc(*c, f);
-            fprintf(f, "\"\n");
-            fwrite(nx_trace_rb, 1, nx_trace_rb_len, f);
+            if (prefix) fputs(prefix, f);
+            fwrite(data, 1, len, f);
             fclose(f);
         }
-        fe_log("trace: on (%s)\n", f ? "script written" : "could not write the script");
+        fe_log("preload %s: on (%s)\n", name, f ? "script written" : "could not write the script");
     }
-    option_set(key, trace_on ? "enabled" : "disabled", true);
+    option_set(key, on ? "enabled" : "disabled", true);
+}
+
+static void setup_preloads(void) {
+    /* frontend_trace_after = <part of an image name>: every engine call is
+     * logged once the game loads that image. */
+    char prefix[160] = "NX_TRACE_AFTER = \"";
+    for (const char *c = trace_after; *c && strlen(prefix) + 4 < sizeof prefix; c++)
+        if (*c != '"' && *c != '\\' && *c != '#') {
+            size_t n = strlen(prefix);
+            prefix[n] = *c;
+            prefix[n + 1] = 0;
+        }
+    strcat(prefix, "\"\n");
+    setup_preload("nx_trace.rb", trace_on, prefix, nx_trace_rb, nx_trace_rb_len);
+    setup_preload("nx_compat.rb", compat_on, NULL, nx_compat_rb, nx_compat_rb_len);
 }
 
 static void load_option_overrides(void) {
@@ -289,6 +311,14 @@ static void load_option_overrides(void) {
         }
         if (!strcmp(key, "frontend_trace")) {
             trace_on = !strcmp(value, "on");
+            continue;
+        }
+        if (!strcmp(key, "frontend_compat")) {
+            compat_on = strcmp(value, "off") != 0;
+            continue;
+        }
+        if (!strcmp(key, "frontend_filter")) {
+            filter_mode = !strcmp(value, "linear") ? FILTER_LINEAR : !strcmp(value, "nearest") ? FILTER_NEAREST : FILTER_SHARP;
             continue;
         }
         if (!strcmp(key, "frontend_gpu_timing")) {
@@ -414,8 +444,30 @@ static const char *const quad_fs =
     "out vec4 color;\n"
     "void main() { color = texture(tex, v_uv) * tint; }\n";
 
+/* Sharp bilinear for the game frame: inside each source pixel the colour is
+ * flat, and only a band one screen pixel wide at its edges is blended, so
+ * pixels stay crisp at any non-integer scale without uneven widths. */
+static const char *const sharp_fs =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "in vec2 v_uv;\n"
+    "uniform sampler2D tex;\n"
+    "uniform vec2 tex_size;\n" /* texture size in texels */
+    "uniform vec2 scale;\n"    /* screen pixels per texel */
+    "out vec4 color;\n"
+    "void main() {\n"
+    "    vec2 texel = v_uv * tex_size;\n"
+    "    vec2 base = floor(texel);\n"
+    "    vec2 d = fract(texel) - 0.5;\n"
+    "    vec2 range = 0.5 - 0.5 / scale;\n"
+    "    vec2 f = (d - clamp(d, -range, range)) * scale + 0.5;\n"
+    "    color = texture(tex, (base + f) / tex_size);\n"
+    "}\n";
+
 static GLuint quad_prog, quad_vbo, quad_vao, white_tex;
 static GLint quad_tint_loc;
+static GLuint sharp_prog;
+static GLint sharp_tex_size_loc, sharp_scale_loc;
 
 static GLuint compile_shader(GLenum type, const char *src) {
     GLuint s = glCreateShader(type);
@@ -444,6 +496,27 @@ static void gl_helpers_init(void) {
     glUniform1i(glGetUniformLocation(quad_prog, "tex"), 0);
     quad_tint_loc = glGetUniformLocation(quad_prog, "tint");
 
+    sharp_prog = glCreateProgram();
+    vs = compile_shader(GL_VERTEX_SHADER, quad_vs);
+    fs = compile_shader(GL_FRAGMENT_SHADER, sharp_fs);
+    glAttachShader(sharp_prog, vs);
+    glAttachShader(sharp_prog, fs);
+    glLinkProgram(sharp_prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint linked = 0;
+    glGetProgramiv(sharp_prog, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        fe_log("sharp filter shader failed, using linear\n");
+        glDeleteProgram(sharp_prog);
+        sharp_prog = 0;
+    } else {
+        glUseProgram(sharp_prog);
+        glUniform1i(glGetUniformLocation(sharp_prog, "tex"), 0);
+        sharp_tex_size_loc = glGetUniformLocation(sharp_prog, "tex_size");
+        sharp_scale_loc = glGetUniformLocation(sharp_prog, "scale");
+    }
+
     glGenVertexArrays(1, &quad_vao);
     glGenBuffers(1, &quad_vbo);
     glBindVertexArray(quad_vao);
@@ -466,8 +539,8 @@ static void gl_helpers_init(void) {
 /* Draws a texture over a rectangle in pixels (origin top left) of a screen of
  * size sw x sh. u0..v1 are the texture coordinates of the top-left and
  * bottom-right corners. */
-static void draw_quad(GLuint tex, int sw, int sh, float x, float y, float w, float h,
-                      float u0, float v0, float u1, float v1, float r, float g, float b, float a) {
+static void draw_quad_with(GLuint prog, GLuint tex, int sw, int sh, float x, float y, float w, float h,
+                           float u0, float v0, float u1, float v1) {
     float x0 = x / sw * 2.f - 1.f, x1 = (x + w) / sw * 2.f - 1.f;
     float y0 = 1.f - y / sh * 2.f, y1 = 1.f - (y + h) / sh * 2.f;
     const float verts[16] = {
@@ -476,8 +549,7 @@ static void draw_quad(GLuint tex, int sw, int sh, float x, float y, float w, flo
         x0, y1, u0, v1,
         x1, y1, u1, v1,
     };
-    glUseProgram(quad_prog);
-    glUniform4f(quad_tint_loc, r, g, b, a);
+    glUseProgram(prog);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
     glBindVertexArray(quad_vao);
@@ -485,6 +557,13 @@ static void draw_quad(GLuint tex, int sw, int sh, float x, float y, float w, flo
     glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof verts, verts);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glBindVertexArray(0);
+}
+
+static void draw_quad(GLuint tex, int sw, int sh, float x, float y, float w, float h,
+                      float u0, float v0, float u1, float v1, float r, float g, float b, float a) {
+    glUseProgram(quad_prog);
+    glUniform4f(quad_tint_loc, r, g, b, a);
+    draw_quad_with(quad_prog, tex, sw, sh, x, y, w, h, u0, v0, u1, v1);
 }
 
 /* State the core may have left set that would hide our quad. */
@@ -857,8 +936,20 @@ static void present_frame(void) {
         float u1 = (float)last_frame_w / fbo_w, v1 = (float)last_frame_h / fbo_h;
         /* bottom_left_origin: row 0 of the texture is the bottom of the image. */
         float vt = hw_render.bottom_left_origin ? v1 : 0.f, vb = hw_render.bottom_left_origin ? 0.f : v1;
-        draw_quad(fbo_tex, screen_w, screen_h, (screen_w - w) / 2, (screen_h - h) / 2, w, h, 0.f, vt, u1, vb,
-                  1, 1, 1, 1);
+        GLint filter = filter_mode == FILTER_NEAREST ? GL_NEAREST : GL_LINEAR;
+        glBindTexture(GL_TEXTURE_2D, fbo_tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+        if (filter_mode == FILTER_SHARP && sharp_prog) {
+            glUseProgram(sharp_prog);
+            glUniform2f(sharp_tex_size_loc, (float)fbo_w, (float)fbo_h);
+            glUniform2f(sharp_scale_loc, w / last_frame_w, h / last_frame_h);
+            draw_quad_with(sharp_prog, fbo_tex, screen_w, screen_h, (screen_w - w) / 2, (screen_h - h) / 2, w, h,
+                           0.f, vt, u1, vb);
+        } else {
+            draw_quad(fbo_tex, screen_w, screen_h, (screen_w - w) / 2, (screen_h - h) / 2, w, h, 0.f, vt, u1, vb,
+                      1, 1, 1, 1);
+        }
     }
 }
 
@@ -1406,7 +1497,7 @@ static int real_main(void) {
     }
     input_open();
     load_option_overrides();
-    setup_trace();
+    setup_preloads();
 
     retro_set_environment(environment);
     retro_set_video_refresh(video_refresh);
