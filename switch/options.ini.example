@@ -1,0 +1,9 @@
+# mkxp-z NX options (sdmc:/mkxp/options.ini)
+# Trace: what the game does goes to mkxp.log, to find a crash. Slow; on to debug.
+frontend_trace = off
+# Profile: time of the game Ruby methods per frame, in mkxp.log every 200 frames. Slows the game down.
+frontend_profile = off
+# CPU boost: always (about 40% faster CPU), loading (only when frames are slow), or off.
+frontend_cpu_boost = always
+# Scaling of the game image: sharp (crisp pixels), linear (smooth, blurrier) or nearest.
+frontend_filter = sharp

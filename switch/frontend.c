@@ -137,12 +137,14 @@ static bool profile_on;
  * is scaled to the screen. sharp: whole pixels, blended only on their edges. */
 enum { FILTER_SHARP, FILTER_LINEAR, FILTER_NEAREST };
 static int filter_mode = FILTER_SHARP;
-/* frontend_cpu_boost = loading (default) | always | off: the system's
+/* frontend_cpu_boost = always (default) | loading | off: the system's
  * FastLoad mode (higher CPU clock, GPU at its minimum, which 640x480 2D
- * does not mind). "loading" turns it on when a frame takes over 50 ms and
- * off after 3 s of normal frames. Runtime only: back to normal on exit. */
+ * does not mind). The game's Ruby is CPU-bound: the boost made it 39%
+ * faster on a Switch 2 (cpu bench), while its frames outdoors (30-46 ms)
+ * stay under the 50 ms that turn on "loading", which then turns it off
+ * after 3 s of normal frames. Runtime only: back to normal on exit. */
 enum { BOOST_LOADING, BOOST_ALWAYS, BOOST_OFF };
-static int boost_mode = BOOST_LOADING;
+static int boost_mode = BOOST_ALWAYS;
 static bool boost_on;
 
 static void cpu_boost(bool on) {
@@ -331,7 +333,7 @@ static void load_option_overrides(void) {
             continue;
         }
         if (!strcmp(key, "frontend_cpu_boost")) {
-            boost_mode = !strcmp(value, "always") ? BOOST_ALWAYS : !strcmp(value, "off") ? BOOST_OFF : BOOST_LOADING;
+            boost_mode = !strcmp(value, "loading") ? BOOST_LOADING : !strcmp(value, "off") ? BOOST_OFF : BOOST_ALWAYS;
             continue;
         }
         if (!strcmp(key, "frontend_trace_after")) {
