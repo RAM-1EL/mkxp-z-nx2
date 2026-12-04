@@ -1410,6 +1410,16 @@ static void mriBindingExecute() {
     mriBindingInit();
 #ifdef __SWITCH__
     nx_mark("binding init done, running scripts");
+    /* Each script Ruby compiles (the game's eval'd files included) goes to
+     * mkxp-err.log, to place native crashes; YJIT's state with it. */
+    rb_eval_string(
+        "$nx_tp_compiled = TracePoint.new(:script_compiled) { |tp|\n"
+        "  begin\n"
+        "    $stderr.write(\"[nx] compiled #{tp.instruction_sequence.path} (yjit #{defined?(RubyVM::YJIT) && RubyVM::YJIT.enabled? ? 'on' : 'off'})\\n\")\n"
+        "  rescue Exception\n"
+        "  end\n"
+        "}\n"
+        "$nx_tp_compiled.enable\n");
 #endif
     
     std::string &customScript = conf.customScript;
