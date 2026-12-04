@@ -115,6 +115,7 @@ static char *trim(char *s) {
  * screen's refresh only while the game keeps up with 60 fps. */
 enum { VSYNC_ADAPTIVE, VSYNC_ON, VSYNC_OFF };
 static int vsync_mode = VSYNC_ADAPTIVE;
+static bool gpu_timing;
 
 static void load_option_overrides(void) {
     /* Our defaults, before the user's: skip drawing frames when the game
@@ -142,6 +143,10 @@ static void load_option_overrides(void) {
                           : !strcmp(value, "warn")  ? RETRO_LOG_WARN
                           : !strcmp(value, "error") ? RETRO_LOG_ERROR
                                                     : RETRO_LOG_INFO;
+            continue;
+        }
+        if (!strcmp(key, "frontend_gpu_timing")) {
+            gpu_timing = !strcmp(value, "on");
             continue;
         }
         if (!strcmp(key, "frontend_vsync")) {
@@ -1008,8 +1013,10 @@ static void run_game(const struct game *g) {
         last = now;
         retro_run();
         Uint64 t1 = SDL_GetPerformanceCounter();
-        if (frames % 10 == 5) {
-            /* Sampled: how long the GPU still needs for the core's frame. */
+        if (gpu_timing && frames % 10 == 5) {
+            /* Sampled: how long the GPU still needs for the core's frame.
+             * glFinish waits about 66 ms on zink (4 frames in flight), so
+             * this stutters: only with frontend_gpu_timing = on. */
             glFinish();
             Uint64 tf = SDL_GetPerformanceCounter();
             t_gpu += tf - t1;

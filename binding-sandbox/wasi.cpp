@@ -58,6 +58,16 @@ static const std::pair<std::string, std::string> wasi_env[] = {
     {"RUBY_GC_MALLOC_LIMIT_MAX", "134217728"},
     {"RUBY_GC_OLDMALLOC_LIMIT", "134217728"},
     {"RUBY_GC_OLDMALLOC_LIMIT_MAX", "268435456"},
+    // Windows variables that RPG Maker games read without checking: Pokémon
+    // Essentials' GifBitmap does Dir.chdir(ENV["TEMP"]) (TypeError on nil).
+    // All point to the game's save directory, the one writable place.
+    {"TEMP", "/Save"},
+    {"TMP", "/Save"},
+    {"TMPDIR", "/Save"},
+    {"APPDATA", "/Save"},
+    {"LOCALAPPDATA", "/Save"},
+    {"USERPROFILE", "/Save"},
+    {"USERNAME", "Player"},
 #endif
 };
 static constexpr wasm_size_t wasi_env_size = sizeof wasi_env / sizeof *wasi_env;
