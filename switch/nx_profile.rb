@@ -108,6 +108,52 @@ module NXProfile
     major = (now - t0) * 1e3
     log(format("game bench: $game_player.bush_depth %.1f us with GC, %.1f us without; one minor GC %.1f ms, one major GC %.1f ms",
                res[0], res[1], minor, major))
+    parts_bench
+  rescue Exception => e
+    log("game bench failed: #{e.class}: #{e.message}")
+  end
+
+  # What bush_depth is made of, each part timed alone (GC off), and what the
+  # profiler itself costs per wrapped call.
+  def self.parts_bench
+    pl = $game_player
+    m = $game_map
+    x = pl.x
+    y = pl.y
+    data = m.data
+    tt = m.instance_variable_get(:@terrain_tags)
+    orig = pl.class.instance_methods.grep(/\Anx_profile_bush_depth_/).min
+    parts = {
+      "clock" => -> { now },
+      "profiler enter+leave" => -> { enter("bench"); leave },
+      "map.data" => -> { m.data },
+      "data[x,y,0]" => -> { data[x, y, 0] },
+      "terrain_tags[id]" => -> { tt[1] },
+      "map.valid?" => -> { m.valid?(x, y) },
+      "map.bush?" => -> { m.bush?(x, y) },
+      "map.deepBush?" => -> { m.deepBush?(x, y) },
+      "player.moving?" => -> { pl.moving? },
+      "player.map" => -> { pl.map },
+      "for i in [2,1,0]" => -> { for i in [2, 1, 0]; end },
+    }
+    parts["bush_depth unwrapped"] = -> { pl.send(orig) } if orig
+    n = 300
+    GC.disable
+    res = parts.map do |k, f|
+      t0 = now
+      i = 0
+      while i < n
+        f.call
+        i += 1
+      end
+      format("%s %.2f", k, (now - t0) * 1e6 / n)
+    end
+    GC.enable
+    log("parts bench, us per call (GC off): " + res.join(", "))
+    @stats.delete("bench")
+  rescue Exception => e
+    GC.enable
+    log("parts bench failed: #{e.class}: #{e.message}")
   rescue Exception => e
     log("game bench failed: #{e.class}: #{e.message}")
   end
