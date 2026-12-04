@@ -66,6 +66,18 @@ module NXProfile
   # Ruby's garbage collector over the last report: runs (minor/major) and
   # time per frame, and the live heap.
   @gc_last = nil
+  @gc_majors = 0
+  @major_by = Hash.new(0)
+
+  # Each frame: why the full GCs (major_by) happened.
+  def self.gc_frame
+    m = GC.stat(:major_gc_count)
+    if m != @gc_majors
+      @major_by[GC.latest_gc_info(:major_by).inspect] += m - @gc_majors if @gc_majors > 0
+      @gc_majors = m
+    end
+  end
+
   def self.gc_report
     st = GC.stat
     cur = [st[:count], st[:minor_gc_count], st[:major_gc_count], st[:time] || 0]
@@ -74,6 +86,11 @@ module NXProfile
       log(format("gc per frame: %.2f runs (%d minor, %d major in %d frames), %.2f ms; heap %d live slots, %d pages, %d MB malloc",
                  d[0].to_f / REPORT_EVERY, d[1], d[2], REPORT_EVERY, d[3].to_f / REPORT_EVERY,
                  st[:heap_live_slots], st[:heap_allocated_pages], (st[:malloc_increase_bytes] || 0) >> 20))
+      log(format("gc full runs by cause: %s; old objects %d / limit %d, wb-unprotected %d / limit %d, oldmalloc %d / limit %d MB",
+                 @major_by.map { |k, v| "#{k} #{v}" }.join(", "), st[:old_objects] || 0, st[:old_objects_limit] || 0,
+                 st[:remembered_wb_unprotected_objects] || 0, st[:remembered_wb_unprotected_objects_limit] || 0,
+                 (st[:oldmalloc_increase_bytes] || 0) >> 20, (st[:oldmalloc_increase_bytes_limit] || 0) >> 20))
+      @major_by.clear
     end
     @gc_last = cur
   rescue Exception => e
@@ -252,6 +269,7 @@ module Graphics
         $nx_profile_benched = true
         NXProfile.bench
       end
+      NXProfile.gc_frame
       NXProfile.frame
       NXProfile.enter("Graphics.update")
       begin

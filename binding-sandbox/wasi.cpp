@@ -51,7 +51,16 @@ static const std::pair<std::string, std::string> wasi_env[] = {
 #ifdef __SWITCH__
     // Switch 2: a larger starting heap and higher malloc limits, so Ruby's GC
     // runs less often (Pokémon Essentials games allocate a lot every frame).
-    {"RUBY_GC_HEAP_INIT_SLOTS", "800000"},
+    // Ruby 3.3 reads the starting heap per size pool (RUBY_GC_HEAP_INIT_SLOTS
+    // is ignored): 40, 80, 160, 320 and 640-byte slots.
+    {"RUBY_GC_HEAP_0_INIT_SLOTS", "600000"},
+    {"RUBY_GC_HEAP_1_INIT_SLOTS", "200000"},
+    {"RUBY_GC_HEAP_2_INIT_SLOTS", "100000"},
+    {"RUBY_GC_HEAP_3_INIT_SLOTS", "30000"},
+    {"RUBY_GC_HEAP_4_INIT_SLOTS", "10000"},
+    // A full GC when old objects reach this factor times those at the last
+    // full GC (default 2.0).
+    {"RUBY_GC_HEAP_OLDOBJECT_LIMIT_FACTOR", "3.0"},
     {"RUBY_GC_HEAP_FREE_SLOTS", "200000"},
     {"RUBY_GC_HEAP_GROWTH_FACTOR", "1.5"},
     {"RUBY_GC_MALLOC_LIMIT", "67108864"},
