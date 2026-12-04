@@ -183,7 +183,10 @@ static int g_open(struct _reent *r, void *fs, const char *path, int flags, int m
 	int write = acc != O_RDONLY || (flags & O_TRUNC);
 	if (!write) {
 		if (is_dir(p)) {
-			r->_errno = EISDIR;
+			/* EACCES, as Windows answers: games written for it rescue
+			 * that one (Essentials' pbGetFileChar opens
+			 * "Graphics/Autotiles/" for an empty autotile name). */
+			r->_errno = EACCES;
 			return -1;
 		}
 		f->pf = PHYSFS_openRead(pfs(p));
