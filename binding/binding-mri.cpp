@@ -1206,6 +1206,34 @@ static void showExc(VALUE exc, const BacktraceData &btData) {
 extern "C" void nx_mark(const char *what);
 #endif
 
+/* ruby_options with writable copies of the arguments and a NULL at the end,
+ * as a real argv. On Switch, GC can be held off during it with an empty
+ * sdmc:/mkxp/native/gcoff file (diagnostics). */
+static void *nx_ruby_options(std::vector<const char *> &args) {
+    static std::vector<char *> argv;
+    argv.clear();
+    for (const char *a : args)
+        argv.push_back(strdup(a));
+    argv.push_back(nullptr);
+#ifdef __SWITCH__
+    bool gcoff = false;
+    if (FILE *f = fopen("sdmc:/mkxp/native/gcoff", "rb")) {
+        fclose(f);
+        gcoff = true;
+        nx_mark("GC off during ruby_options (gcoff file)");
+        rb_gc_disable();
+    }
+#endif
+    void *node = ruby_options((int)args.size(), argv.data());
+#ifdef __SWITCH__
+    if (gcoff)
+        rb_gc_enable();
+    std::string m = "GC runs after ruby_options: " + std::to_string(rb_gc_count());
+    nx_mark(m.c_str());
+#endif
+    return node;
+}
+
 static void mriBindingExecute() {
     Config &conf = shState->rtData().config;
     
@@ -1216,6 +1244,12 @@ static void mriBindingExecute() {
     int argc = 0;
     char **argv = 0;
 #ifdef __SWITCH__
+    /* As the ruby-nx bench (which runs): a real, writable, NULL-terminated
+     * argv for ruby_sysinit. */
+    static char nx_arg0[] = "mkxp-z";
+    static char *nx_argv[] = {nx_arg0, NULL};
+    argc = 1;
+    argv = nx_argv;
     nx_mark("ruby_sysinit");
 #endif
     ruby_sysinit(&argc, &argv);
@@ -1231,12 +1265,8 @@ static void mriBindingExecute() {
     void *node;
 #ifdef __SWITCH__
     {
-        int st = 0;
-        VALUE v = rb_eval_string_protect("Encoding.locale_charmap.to_s + ' / ' + Encoding.default_external.to_s + ' / GC runs ' + GC.count.to_s", &st);
-        std::string m = "locale charmap / default external: ";
-        m += st ? std::string("(error)") : std::string(RSTRING_PTR(v), RSTRING_LEN(v));
+        std::string m = "GC runs before ruby_options: " + std::to_string(rb_gc_count());
         nx_mark(m.c_str());
-        rb_set_errinfo(Qnil);
     }
     /* sdmc:/mkxp/native/noyjit turns YJIT off without a rebuild. */
     if (FILE *f = fopen("sdmc:/mkxp/native/noyjit", "rb")) {
@@ -1265,16 +1295,16 @@ static void mriBindingExecute() {
         rubyArgsC.push_back(verboseLevel.c_str());
         rubyArgsC.push_back(maxCache.c_str());
         rubyArgsC.push_back(minCalls.c_str());
-        node = ruby_options(rubyArgsC.size(), const_cast<char**>(rubyArgsC.data()));
+        node = nx_ruby_options(rubyArgsC);
     } else if (conf.yjit.enabled) {
         rubyArgsC.push_back("--yjit");
 #ifdef __SWITCH__
         rubyArgsC.push_back("--yjit-exec-mem-size=16");
 #endif
         // TODO: Maybe support --yjit-exec-mem-size, --yjit-call-threshold
-        node = ruby_options(rubyArgsC.size(), const_cast<char**>(rubyArgsC.data()));
+        node = nx_ruby_options(rubyArgsC);
     } else {
-        node = ruby_options(rubyArgsC.size(), const_cast<char**>(rubyArgsC.data()));
+        node = nx_ruby_options(rubyArgsC);
     }
     
 #ifdef __SWITCH__
