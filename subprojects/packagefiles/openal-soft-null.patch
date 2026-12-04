@@ -13,16 +13,20 @@
  
 --- a/alc/alc.cpp
 +++ b/alc/alc.cpp
-@@ -216,7 +216,7 @@ struct BackendInfo {
+@@ -216,7 +216,11 @@ struct BackendInfo {
      BackendFactory& (*getFactory)();
  };
  
 -std::array BackendList{
++#ifdef MKXPZ_RETRO
 +std::array<BackendInfo, 0> BackendList{
++#else /* Switch native: the SDL2 backend */
++std::array BackendList{
++#endif
  #if HAVE_PIPEWIRE
      BackendInfo{"pipewire", PipeWireBackendFactory::getFactory},
  #endif
-@@ -269,7 +269,7 @@ std::array BackendList{
+@@ -269,7 +273,7 @@ std::array BackendList{
      BackendInfo{"otherio", OtherIOBackendFactory::getFactory},
  #endif
  

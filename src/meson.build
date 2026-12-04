@@ -140,6 +140,13 @@ if is_libretro or is_horizon
         'ALSOFT_BACKEND_SDL2': is_horizon,
         'ALSOFT_BACKEND_WAVE': false,
     })
+    if is_horizon
+        # Switch native: SDL2 is devkitPro's; fail the build if OpenAL misses it.
+        openal_options.add_cmake_defines({
+            'SDL2_DIR': '/opt/devkitpro/portlibs/switch/lib/cmake/SDL2',
+            'ALSOFT_REQUIRE_SDL2': true,
+        })
+    endif
     global_dependencies += cmake.subproject('openal-soft', options: openal_options).dependency('OpenAL')
     global_dependencies += cmake.subproject('openal-soft', options: openal_options).dependency('alsoft.fmt')
 
