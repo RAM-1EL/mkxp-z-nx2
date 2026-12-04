@@ -154,6 +154,27 @@ static void cpu_boost(bool on) {
     if (R_SUCCEEDED(rc)) boost_on = on;
     else boost_mode = BOOST_OFF;
 }
+/* A fixed integer loop, in ms: run with the boost off and on at game start,
+ * it shows whether FastLoad raises the CPU clock on this console. */
+static double cpu_bench_ms(void) {
+    u64 t0 = armGetSystemTick();
+    volatile uint32_t x = 1;
+    for (uint32_t i = 0; i < 30000000u; i++) x = x * 1664525u + 1013904223u;
+    return armTicksToNs(armGetSystemTick() - t0) / 1e6;
+}
+
+static void cpu_bench(void) {
+    bool was = boost_on;
+    cpu_boost(false);
+    double normal = cpu_bench_ms();
+    cpu_boost(true);
+    svcSleepThread(50000000); /* let the clock change settle */
+    double boosted = cpu_bench_ms();
+    cpu_boost(was);
+    fe_log("cpu bench: %.1f ms normal, %.1f ms with FastLoad boost (%.0f%% faster)\n", normal, boosted,
+           boosted > 0 ? (normal / boosted - 1) * 100 : 0);
+}
+
 static char trace_after[128];
 
 /* With frontend_trace = on, files the core reads through PhysFS are logged
@@ -1366,6 +1387,7 @@ static void run_game(const struct game *g) {
     if (hw_render.context_reset) hw_render.context_reset();
     audio_open(av_info.timing.sample_rate > 0 ? (int)av_info.timing.sample_rate : 44100);
     audio_thread_start();
+    if (boost_mode != BOOST_OFF) cpu_bench();
     if (boost_mode == BOOST_ALWAYS) cpu_boost(true);
 
     /* Timing stats for the log: where a frame's time goes. */
