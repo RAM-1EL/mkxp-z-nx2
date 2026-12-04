@@ -1229,6 +1229,22 @@ static void mriBindingExecute() {
     std::vector<const char*> rubyArgsC{"mkxp-z"};
     rubyArgsC.push_back("-e ");
     void *node;
+#ifdef __SWITCH__
+    {
+        int st = 0;
+        VALUE v = rb_eval_string_protect("Encoding.locale_charmap.to_s + ' / ' + Encoding.default_external.to_s + ' / GC runs ' + GC.count.to_s", &st);
+        std::string m = "locale charmap / default external: ";
+        m += st ? std::string("(error)") : std::string(RSTRING_PTR(v), RSTRING_LEN(v));
+        nx_mark(m.c_str());
+        rb_set_errinfo(Qnil);
+    }
+    /* sdmc:/mkxp/native/noyjit turns YJIT off without a rebuild. */
+    if (FILE *f = fopen("sdmc:/mkxp/native/noyjit", "rb")) {
+        fclose(f);
+        conf.yjit.enabled = false;
+        nx_mark("YJIT off (noyjit file)");
+    }
+#endif
     if (conf.jit.enabled) {
 #if RAPI_FULL >= 310
         // Ruby v3.1.0 renamed the --jit options to --mjit.
@@ -1279,6 +1295,18 @@ static void mriBindingExecute() {
          VALUE msg = rb_funcall(exc, rb_intern("message"), 0);
          #endif
          */
+#ifdef __SWITCH__
+        {
+            VALUE exc = rb_errinfo();
+            if (!NIL_P(exc)) {
+                int st = 0;
+                rb_gv_set("$nx_exc", exc);
+                VALUE msg = rb_eval_string_protect("$nx_exc.full_message(highlight: false) rescue $nx_exc.inspect", &st);
+                if (!st && RB_TYPE_P(msg, T_STRING))
+                    fprintf(stderr, "[nx] ruby error: %.*s\n", (int)RSTRING_LEN(msg), RSTRING_PTR(msg));
+            }
+        }
+#endif
         showMsg("An error occurred while initializing Ruby. (Invalid JIT settings?)");
         ruby_cleanup(state);
         shState->rtData().rqTermAck.set();
