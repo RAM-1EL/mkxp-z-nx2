@@ -21,6 +21,7 @@ if is_libretro or is_horizon
                         '-DMKXPZ_ALCDEVICE=ALCdevice', '-DSHARED_FLUID',
                         '-D_GNU_SOURCE', '-DGHC_OS_DETECTED', '-DGHC_OS_LINUX',
                         '-Wno-template-body',
+                        '-I' + meson.project_source_root() / 'switch/native',
                         '-I' + meson.project_source_root() / 'subprojects/theora/include',
                         '-I' + meson.project_source_root() / 'subprojects/vorbis/include',
                         '-I' + meson.project_source_root() / 'subprojects/ogg/include',

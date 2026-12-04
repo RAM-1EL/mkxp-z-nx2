@@ -19,13 +19,17 @@ TARGET		:=	mkxp-z-native
 BUILD		:=	build
 
 ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
-LDFLAGS	=	-specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map -Wl,--gc-sections
+LDFLAGS	=	-specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map -Wl,--gc-sections \
+		-Wl,--wrap=open -Wl,--wrap=read -Wl,--wrap=lseek -Wl,--wrap=close
+GLUE	:=	$(BUILD)/nx_glue.o $(BUILD)/nx_gamefs.o $(BUILD)/iobuf.o
+GLUE_CFLAGS	:=	-g -O2 -Wall $(ARCH) -I$(TOPDIR)/../../subprojects/libretro-common/include \
+		-I$(TOPDIR)/../../subprojects/physfs/src -I$(TOPDIR)/..
 
 MKXP_LIBS	:=	$(MKXP_BUILD)/libmkxp-z-nx.a $(MKXP_BUILD)/libmkxp-polyfill.a \
 			$(shell find $(MKXP_BUILD)/subprojects -name '*.a' 2>/dev/null | sort)
 KAIHEN_JIT	:=	$(PORTLIBS_SWITCH2)/lib/kaihen-jit.o
 
-LIBS	:=	-Wl,--start-group $(BUILD)/nx_glue.o $(MKXP_LIBS) $(RUBY_NX)/lib/libruby-nx.a $(KAIHEN_JIT) -Wl,--end-group \
+LIBS	:=	-Wl,--start-group $(GLUE) $(MKXP_LIBS) $(RUBY_NX)/lib/libruby-nx.a $(KAIHEN_JIT) -Wl,--end-group \
 		$(OVERLAY_LIBPATHS) -L$(PORTLIBS)/lib -L$(LIBNX)/lib \
 		-lSDL2_ttf -lSDL2_image -lpng16 -ljpeg -lwebp -lharfbuzz -lfreetype -lbz2 -lz \
 		-lSDL2 -lEGL -lGLESv2 -lglapi -ldrm_nouveau \
@@ -38,10 +42,16 @@ all: $(TARGET).nro
 $(BUILD):
 	@mkdir -p $@
 
-$(BUILD)/nx_glue.o: nx_glue.c | $(BUILD)
-	$(CC) -g -O2 -Wall $(ARCH) -I$(TOPDIR)/../../subprojects/libretro-common/include -c $< -o $@
+# nx_glue.c: libretro symbols for the patched subprojects. nx_gamefs.c: the
+# game's archive as game:/. iobuf.c (shared with the libretro build): read
+# buffering, as PhysFS's zip reader does many small reads.
+$(BUILD)/%.o: %.c | $(BUILD)
+	$(CC) $(GLUE_CFLAGS) -c $< -o $@
 
-$(TARGET).elf: $(BUILD)/nx_glue.o $(MKXP_LIBS) $(RUBY_NX)/lib/libruby-nx.a | $(BUILD)
+$(BUILD)/iobuf.o: ../iobuf.c ../iobuf.h | $(BUILD)
+	$(CC) $(GLUE_CFLAGS) -c $< -o $@
+
+$(TARGET).elf: $(GLUE) $(MKXP_LIBS) $(RUBY_NX)/lib/libruby-nx.a | $(BUILD)
 	$(CXX) $(LDFLAGS) -Wl,-u,main $(LIBS) -o $@
 
 $(BUILD)/control.nacp: | $(BUILD)

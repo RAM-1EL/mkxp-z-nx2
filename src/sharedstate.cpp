@@ -19,6 +19,9 @@
 ** along with mkxp.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#ifdef __SWITCH__
+#include "nx_gamefs.h"
+#endif
 #include "sharedstate.h"
 
 #include "scene.h"
@@ -167,6 +170,10 @@ struct SharedStatePrivate
 				throw e;
 		}
 
+#ifdef __SWITCH__
+		/* game:/ (nx_gamefs.c) is already in PhysFS's search path. */
+		if (!nx_gamefs_mounted())
+#endif
 		{
 			Exception e;
 			fileSystem.addPath(e, ".");

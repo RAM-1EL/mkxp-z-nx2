@@ -36,6 +36,7 @@
 #include <assert.h>
 #ifdef __SWITCH__
 #include <sys/stat.h>
+#include "nx_gamefs.h"
 #endif
 #include <string.h>
 #include <string>
@@ -273,6 +274,13 @@ int main(int argc, char *argv[]) {
     tmp = getenv("SRCDIR");
     if (tmp) {
       strncpy(dataDir, tmp, sizeof(dataDir));
+    }
+#endif
+#ifdef __SWITCH__
+    if (!dataDir[0] && nx_game_select(argv[0], dataDir, sizeof(dataDir)) != 0) {
+      showInitError("No game found: put a game folder, .mkxpz or .zip in sdmc:/mkxp/games/");
+      SDL_Quit();
+      return 0;
     }
 #endif
     if (!dataDir[0]) {

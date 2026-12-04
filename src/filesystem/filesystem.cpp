@@ -312,7 +312,12 @@ static void throwPhysfsError(const char *desc) {
 }
 
 FileSystem::FileSystem(const char *argv0, bool allowSymlinks) {
+#ifdef __SWITCH__
+  /* nx_gamefs.c may have set PhysFS up already (the game's archive). */
+  if (!PHYSFS_isInit() && PHYSFS_init(argv0) == 0)
+#else
   if (PHYSFS_init(argv0) == 0)
+#endif
     throwPhysfsError("Error initializing PhysFS");
 
   /* One error (=return 0) turns the whole product to 0 */
