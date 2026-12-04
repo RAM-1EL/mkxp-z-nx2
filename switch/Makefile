@@ -24,7 +24,8 @@ CFLAGS	:=	-g -Wall -O2 -ffunction-sections -fdata-sections $(ARCH) $(CPPFLAGS) \
 		-I$(LIBRETRO_H) -I$(PORTLIBS)/include -I$(LIBNX)/include
 LDFLAGS	=	-specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map -Wl,--gc-sections \
 		-Wl,--wrap=abort \
-		-Wl,--wrap=open -Wl,--wrap=read -Wl,--wrap=lseek -Wl,--wrap=close
+		-Wl,--wrap=open -Wl,--wrap=read -Wl,--wrap=lseek -Wl,--wrap=close \
+		-Wl,--wrap=PHYSFS_openRead -Wl,--wrap=PHYSFS_readBytes -Wl,--wrap=PHYSFS_close
 
 LIBS	:=	-Wl,--whole-archive $(CORE_LIB) -Wl,--no-whole-archive \
 		$(OVERLAY_LIBPATHS) -L$(PORTLIBS)/lib -L$(LIBNX)/lib \

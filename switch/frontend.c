@@ -120,6 +120,79 @@ enum { VSYNC_ADAPTIVE, VSYNC_ON, VSYNC_OFF };
 static int vsync_mode = VSYNC_ADAPTIVE;
 static bool gpu_timing;
 static bool trace_on;
+static char trace_after[128];
+
+/* With frontend_trace = on, files the core reads through PhysFS are logged
+ * when closed if over 256 KB were read: name, size read, reads and time
+ * (-Wl,--wrap=PHYSFS_openRead,PHYSFS_readBytes,PHYSFS_close). */
+typedef struct PHYSFS_File PHYSFS_File;
+PHYSFS_File *__real_PHYSFS_openRead(const char *name);
+int64_t __real_PHYSFS_readBytes(PHYSFS_File *f, void *buf, uint64_t n);
+int __real_PHYSFS_close(PHYSFS_File *f);
+
+#define FS_TRACE_SLOTS 256
+static struct fs_trace {
+    PHYSFS_File *f;
+    char name[160];
+    uint64_t bytes, reads, ticks;
+} fs_traces[FS_TRACE_SLOTS];
+static Mutex fs_trace_lock;
+
+PHYSFS_File *__wrap_PHYSFS_openRead(const char *name) {
+    PHYSFS_File *f = __real_PHYSFS_openRead(name);
+    if (trace_on && f) {
+        mutexLock(&fs_trace_lock);
+        for (int i = 0; i < FS_TRACE_SLOTS; i++)
+            if (!fs_traces[i].f) {
+                fs_traces[i].f = f;
+                snprintf(fs_traces[i].name, sizeof fs_traces[i].name, "%s", name);
+                fs_traces[i].bytes = fs_traces[i].reads = fs_traces[i].ticks = 0;
+                break;
+            }
+        mutexUnlock(&fs_trace_lock);
+    }
+    return f;
+}
+
+int64_t __wrap_PHYSFS_readBytes(PHYSFS_File *f, void *buf, uint64_t n) {
+    if (!trace_on) return __real_PHYSFS_readBytes(f, buf, n);
+    u64 t0 = armGetSystemTick();
+    int64_t r = __real_PHYSFS_readBytes(f, buf, n);
+    u64 dt = armGetSystemTick() - t0;
+    mutexLock(&fs_trace_lock);
+    for (int i = 0; i < FS_TRACE_SLOTS; i++)
+        if (fs_traces[i].f == f) {
+            if (r > 0) {
+                /* Files kept open (fonts, music) are never closed: log as they go. */
+                if ((fs_traces[i].bytes >> 22) != ((fs_traces[i].bytes + r) >> 22))
+                    fe_log("trace: reading %s: %llu MB so far\n", fs_traces[i].name,
+                           (unsigned long long)((fs_traces[i].bytes + r) >> 20));
+                fs_traces[i].bytes += r;
+            }
+            fs_traces[i].reads++;
+            fs_traces[i].ticks += dt;
+            break;
+        }
+    mutexUnlock(&fs_trace_lock);
+    return r;
+}
+
+int __wrap_PHYSFS_close(PHYSFS_File *f) {
+    if (trace_on) {
+        mutexLock(&fs_trace_lock);
+        for (int i = 0; i < FS_TRACE_SLOTS; i++)
+            if (fs_traces[i].f == f) {
+                if (fs_traces[i].bytes >= 256 * 1024)
+                    fe_log("trace: read %s: %llu KB in %llu reads, %.0f ms\n", fs_traces[i].name,
+                           (unsigned long long)(fs_traces[i].bytes >> 10), (unsigned long long)fs_traces[i].reads,
+                           armTicksToNs(fs_traces[i].ticks) / 1e6);
+                fs_traces[i].f = NULL;
+                break;
+            }
+        mutexUnlock(&fs_trace_lock);
+    }
+    return __real_PHYSFS_close(f);
+}
 
 /* frontend_trace = on: writes the trace preload script (switch/nx_trace.rb)
  * where the core looks for user preloads, and enables it; its lines go to
@@ -142,6 +215,12 @@ static void setup_trace(void) {
         mkdir(PRELOAD_DIR, 0777);
         FILE *f = fopen(PRELOAD_DIR "/" TRACE_SCRIPT, "wb");
         if (f) {
+            /* frontend_trace_after = <part of an image name>: every engine call
+             * is logged once the game loads that image. */
+            fprintf(f, "NX_TRACE_AFTER = \"");
+            for (const char *c = trace_after; *c; c++)
+                if (*c != '"' && *c != '\\' && *c != '#') fputc(*c, f);
+            fprintf(f, "\"\n");
             fwrite(nx_trace_rb, 1, nx_trace_rb_len, f);
             fclose(f);
         }
@@ -176,6 +255,10 @@ static void load_option_overrides(void) {
                           : !strcmp(value, "warn")  ? RETRO_LOG_WARN
                           : !strcmp(value, "error") ? RETRO_LOG_ERROR
                                                     : RETRO_LOG_INFO;
+            continue;
+        }
+        if (!strcmp(key, "frontend_trace_after")) {
+            snprintf(trace_after, sizeof trace_after, "%s", value);
             continue;
         }
         if (!strcmp(key, "frontend_trace")) {

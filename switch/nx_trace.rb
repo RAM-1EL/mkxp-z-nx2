@@ -55,10 +55,34 @@ module NXTrace
   end
 end
 
+module NXTrace
+  # Detailed mode: once the game loads an image whose name contains
+  # NX_TRACE_AFTER (frontend_trace_after in options.ini), every call into the
+  # engine's classes is logged, to see the very last one before a crash.
+  ENGINE = %w[Bitmap Sprite Viewport Plane Window Tilemap Graphics Audio Font Table].freeze
+  @detail = nil
+
+  def self.maybe_detail(name)
+    after = defined?(::NX_TRACE_AFTER) ? ::NX_TRACE_AFTER : ""
+    return if @detail || after.empty? || !name.is_a?(String) || !name.include?(after)
+    log("detailed trace from here")
+    @detail = TracePoint.new(:c_call) do |tp|
+      owner = tp.defined_class
+      owner = owner.attached_object if owner.respond_to?(:singleton_class?) && owner.singleton_class?
+      oname = (owner.name rescue nil) || owner.to_s
+      log("call #{oname}.#{tp.method_id}") if ENGINE.include?(oname)
+    end
+    @detail.enable
+  rescue Exception => e
+    log("detailed trace failed: #{e.class} #{e.message}")
+  end
+end
+
 class Bitmap
   alias_method :nx_trace_initialize, :initialize
   def initialize(*a)
     NXTrace.log("Bitmap.new(#{NXTrace.args(a)})" + (a[0].is_a?(String) ? " " + NXTrace.file_info(a[0]) : ""))
+    NXTrace.maybe_detail(a[0])
     nx_trace_initialize(*a)
   end
 end
