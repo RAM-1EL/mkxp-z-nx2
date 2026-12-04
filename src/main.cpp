@@ -252,7 +252,10 @@ int main(int argc, char *argv[]) {
     printf("mkxp-z native for Switch 2 starting (built " __DATE__ " " __TIME__ ")\n");
     fprintf(stderr, "mkxp-z native built " __DATE__ " " __TIME__ "\n");
     /* OpenAL Soft logs to stderr. */
-    setenv("ALSOFT_LOGLEVEL", "3", 1);
+    setenv("ALSOFT_LOGLEVEL", "2", 1);
+    /* Without a driver list, OpenAL Soft keeps the backends listed before
+     * "null", which openal-soft-null.patch removed: it would keep none. */
+    setenv("ALSOFT_DRIVERS", "sdl2", 1);
 #endif
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
     SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
