@@ -24,11 +24,27 @@ module NXCompat
     mod.send(:alias_method, orig, :getc)
     mod.send(:define_method, :getc) do |*a|
       c = send(orig, *a)
-      c.is_a?(String) && c.bytesize >= 1 ? c.getbyte(0) : c
+      c.is_a?(String) && !c.empty? ? c.unpack1("C") : c
     end
   end
 
-  FIXES = { ["StringInput", :getc] => method(:fix_getc) }
+  # Games for Ruby 1.8 add `alias getbyte []`, `alias setbyte []=` and
+  # `alias bytesize size` to String (Xenoverse does, three times), as 1.8 had
+  # no getbyte and its String#[] returned a byte. In Ruby 3, [] returns a
+  # String and size counts characters: the real methods, which do what the
+  # game meant, are put back.
+  STRING_METHODS = %i[getbyte setbyte bytesize].to_h { |m| [m, String.instance_method(m)] }
+
+  def self.fix_string(mod, name)
+    mod.send(:define_method, name, STRING_METHODS[name])
+  end
+
+  FIXES = {
+    ["StringInput", :getc] => method(:fix_getc),
+    ["String", :getbyte] => ->(mod) { fix_string(mod, :getbyte) },
+    ["String", :setbyte] => ->(mod) { fix_string(mod, :setbyte) },
+    ["String", :bytesize] => ->(mod) { fix_string(mod, :bytesize) },
+  }
 
   def self.added(mod, name)
     return if @busy || !mod.is_a?(Class)

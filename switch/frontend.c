@@ -36,6 +36,7 @@
 #include "iobuf.h"
 #include "nx_trace_rb.h" /* nx_trace_rb, nx_trace_rb_len */
 #include "nx_compat_rb.h" /* nx_compat_rb, nx_compat_rb_len */
+#include "nx_profile_rb.h" /* nx_profile_rb, nx_profile_rb_len */
 
 #define ROOT_DIR "sdmc:/mkxp"
 #define GAMES_DIR ROOT_DIR "/games"
@@ -127,6 +128,9 @@ static bool trace_on;
 /* frontend_compat = on (default) | off: the Ruby 1.8 compatibility preload
  * (switch/nx_compat.rb). */
 static bool compat_on = true;
+/* frontend_profile = on: switch/nx_profile.rb, the time of the game's
+ * per-frame Ruby methods in the log every 200 frames. */
+static bool profile_on;
 /* frontend_filter = sharp (default) | linear | nearest: how the game frame
  * is scaled to the screen. sharp: whole pixels, blended only on their edges. */
 enum { FILTER_SHARP, FILTER_LINEAR, FILTER_NEAREST };
@@ -229,7 +233,8 @@ int __wrap_PHYSFS_close(PHYSFS_File *f) {
  * option (mkxp-z_preload-<hex of the file name>); when off, the file stays
  * but is disabled.
  * frontend_trace = on: switch/nx_trace.rb, whose lines go to the log.
- * frontend_compat = on (default): switch/nx_compat.rb, Ruby 1.8 fixes. */
+ * frontend_compat = on (default): switch/nx_compat.rb, Ruby 1.8 fixes.
+ * frontend_profile = on: switch/nx_profile.rb, per-frame Ruby timings. */
 #define PRELOAD_DIR SYSTEM_DIR "/mkxp-z/Scripts/Preload"
 
 static void setup_preload(const char *name, bool on, const char *prefix, const unsigned char *data, unsigned len) {
@@ -271,6 +276,7 @@ static void setup_preloads(void) {
     strcat(prefix, "\"\n");
     setup_preload("nx_trace.rb", trace_on, prefix, nx_trace_rb, nx_trace_rb_len);
     setup_preload("nx_compat.rb", compat_on, NULL, nx_compat_rb, nx_compat_rb_len);
+    setup_preload("nx_profile.rb", profile_on, NULL, nx_profile_rb, nx_profile_rb_len);
 }
 
 static void load_option_overrides(void) {
@@ -311,6 +317,10 @@ static void load_option_overrides(void) {
         }
         if (!strcmp(key, "frontend_trace")) {
             trace_on = !strcmp(value, "on");
+            continue;
+        }
+        if (!strcmp(key, "frontend_profile")) {
+            profile_on = !strcmp(value, "on");
             continue;
         }
         if (!strcmp(key, "frontend_compat")) {
