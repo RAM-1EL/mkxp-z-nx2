@@ -950,6 +950,71 @@ namespace {
 }
 #endif // MKXPZ_RETRO && __SWITCH__
 
+#if !defined(MKXPZ_RETRO) && defined(__SWITCH__)
+/*
+ * mkxp-z NX native: the same cache of decoded images as the libretro build,
+ * as ABGR8888 SDL surfaces. Only files under Graphics/ are kept (the game
+ * does not rewrite those). Xenoverse reloads the shadow under each character
+ * every frame (4,200 loads in a few minutes outdoors: ~15 fps).
+ */
+#include <list>
+#include <unordered_map>
+#include <cctype>
+
+namespace {
+    struct DecodedSurface {
+        std::string key;
+        SDL_Surface *surf;
+        size_t bytes;
+    };
+
+    const size_t DECODED_CACHE_BYTES = 64 * 1024 * 1024;
+    const size_t DECODED_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+    std::list<DecodedSurface> decoded_list;
+    std::unordered_map<std::string, std::list<DecodedSurface>::iterator> decoded_index;
+    size_t decoded_bytes = 0;
+
+    // "Graphics\\Characters/x" -> "graphics/characters/x"; empty if not cacheable.
+    std::string decoded_key(const char *filename) {
+        std::string k;
+        for (const char *c = filename; *c; c++)
+            k += (*c == '\\') ? '/' : (char)std::tolower((unsigned char)*c);
+        while (k.compare(0, 2, "./") == 0)
+            k.erase(0, 2);
+        if (k.compare(0, 9, "graphics/") != 0)
+            return std::string();
+        return k;
+    }
+
+    // A copy of the cached surface (the bitmap takes ownership), or nullptr.
+    SDL_Surface *decoded_get(const std::string &key) {
+        auto it = decoded_index.find(key);
+        if (it == decoded_index.end())
+            return nullptr;
+        decoded_list.splice(decoded_list.begin(), decoded_list, it->second);
+        return SDL_DuplicateSurface(it->second->surf);
+    }
+
+    void decoded_put(const std::string &key, SDL_Surface *surf) {
+        size_t size = (size_t)surf->pitch * (size_t)surf->h;
+        if (size == 0 || size > DECODED_IMAGE_MAX_BYTES || decoded_index.count(key))
+            return;
+        SDL_Surface *copy = SDL_DuplicateSurface(surf);
+        if (copy == nullptr)
+            return;
+        while (decoded_bytes + size > DECODED_CACHE_BYTES && !decoded_list.empty()) {
+            decoded_bytes -= decoded_list.back().bytes;
+            SDL_FreeSurface(decoded_list.back().surf);
+            decoded_index.erase(decoded_list.back().key);
+            decoded_list.pop_back();
+        }
+        decoded_list.push_front({key, copy, size});
+        decoded_index[key] = decoded_list.begin();
+        decoded_bytes += size;
+    }
+}
+#endif // !MKXPZ_RETRO && __SWITCH__
+
 Bitmap::Bitmap(Exception &exception, const char *filename, bool useDiff) :
 #ifdef MKXPZ_RETRO
     id(next_id++),
@@ -1006,6 +1071,16 @@ void Bitmap::initFromFilename(Exception &exception, const char *filename, bool u
         }
     }
 #endif // MKXPZ_RETRO && __SWITCH__
+
+#if !defined(MKXPZ_RETRO) && defined(__SWITCH__)
+    std::string decodedKey = hiresBitmap ? std::string() : decoded_key(filename);
+    if (!decodedKey.empty()) {
+        if (SDL_Surface *cached = decoded_get(decodedKey)) {
+            GUARD(initFromSurface(exception, cached, nullptr, false, useDiff));
+            return;
+        }
+    }
+#endif // !MKXPZ_RETRO && __SWITCH__
 
     BitmapOpenHandler handler;
 #ifdef MKXPZ_RETRO
@@ -1170,6 +1245,13 @@ void Bitmap::initFromFilename(Exception &exception, const char *filename, bool u
 #endif // __SWITCH__
 #else
     SDL_Surface *imgSurf = handler.surface;
+#ifdef __SWITCH__
+    if (!decodedKey.empty()) {
+        BitmapPrivate::ensureFormat(imgSurf, SDL_PIXELFORMAT_ABGR8888);
+        if (imgSurf)
+            decoded_put(decodedKey, imgSurf);
+    }
+#endif // __SWITCH__
 #endif // MKXPZ_RETRO
     GUARD(initFromSurface(exception, imgSurf, hiresBitmap, hiresBitmap && hiresBitmap->isMega(), useDiff));
 #ifdef MKXPZ_RETRO

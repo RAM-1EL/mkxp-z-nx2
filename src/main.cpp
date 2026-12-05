@@ -37,6 +37,7 @@
 #ifdef __SWITCH__
 #include <sys/stat.h>
 #include "nx_gamefs.h"
+extern "C" void nx_cpu_boost(int on);
 #endif
 #include <string.h>
 #include <string>
@@ -266,6 +267,7 @@ int main(int argc, char *argv[]) {
     /* Without a driver list, OpenAL Soft keeps the backends listed before
      * "null", which openal-soft-null.patch removed: it would keep none. */
     setenv("ALSOFT_DRIVERS", "sdl2", 1);
+    nx_cpu_boost(1);
 #endif
 #ifdef __SWITCH__
     /* SDL threads created without a size (OpenAL's mixer runs in SDL's audio
@@ -339,12 +341,20 @@ int main(int argc, char *argv[]) {
             {"sdmc:/mkxp/native/nx_compat.rb", nx_compat_rb, nx_compat_rb_len},
             {"sdmc:/mkxp/native/win32_wrap.rb", win32_wrap_rb, win32_wrap_rb_len},
             {"sdmc:/mkxp/native/kgl2_wrap.rb", kgl2_wrap_rb, kgl2_wrap_rb_len},
-            /* For now (bring-up): switch/nx_trace.rb, what the game does
-             * (images, transitions, sounds, script position) in mkxp.log. */
+            /* switch/nx_trace.rb, what the game does (images, transitions,
+             * sounds, script position) in mkxp.log: only with an empty file
+             * sdmc:/mkxp/native/trace, as it slows the game down. */
             {"sdmc:/mkxp/native/nx_trace.rb", nx_trace_rb, nx_trace_rb_len},
         };
+        bool trace = false;
+        if (FILE *f = fopen("sdmc:/mkxp/native/trace", "rb")) {
+            fclose(f);
+            trace = true;
+        }
         size_t at = 0;
         for (auto &p : pre) {
+            if (p.data == nx_trace_rb && !trace)
+                continue;
             if (FILE *f = fopen(p.path, "wb")) {
                 fwrite(p.data, 1, p.len, f);
                 fclose(f);
@@ -635,6 +645,9 @@ int main(int argc, char *argv[]) {
     TTF_Quit();
     IMG_Quit();
     SDL_Quit();
+#ifdef __SWITCH__
+    nx_cpu_boost(0);
+#endif
 
     return 0;
 }

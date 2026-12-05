@@ -31,3 +31,12 @@ void nx_mark(const char *what)
 	        t ? t->stack_sz / 1024 : 0,
 	        t ? ((size_t)((char *)t->stack_mirror + t->stack_sz - &here)) / 1024 : 0);
 }
+
+/* FastLoad CPU boost while the game runs: Ruby code ran 39% faster with it
+ * in the libretro build (ruby bench, 2026-12-08). Only a clock setting for
+ * this app: nothing is written to the system. */
+void nx_cpu_boost(int on)
+{
+	Result rc = appletSetCpuBoostMode(on ? ApmCpuBoostMode_FastLoad : ApmCpuBoostMode_Normal);
+	fprintf(stderr, "[nx] cpu boost %s: rc 0x%x\n", on ? "on" : "off", rc);
+}
