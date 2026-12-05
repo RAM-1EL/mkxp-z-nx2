@@ -446,6 +446,24 @@ int main(int argc, char *argv[]) {
 #endif
 
     SDL_Window *win;
+#ifdef __SWITCH__
+    /* Fill the console's screen: a window the size of the display, the game
+     * scaled into it (aspect ratio kept, bilinear filtering). */
+    {
+        SDL_DisplayMode dm;
+        if (SDL_GetDesktopDisplayMode(0, &dm) == 0 && dm.w > 0 && dm.h > 0) {
+            conf.defScreenW = dm.w;
+            conf.defScreenH = dm.h;
+        } else {
+            conf.defScreenW = 1280;
+            conf.defScreenH = 720;
+        }
+        conf.fullscreen = true;
+        conf.fixedAspectRatio = true;
+        conf.smoothScaling = 1;
+        fprintf(stderr, "[nx] window %dx%d\n", conf.defScreenW, conf.defScreenH);
+    }
+#endif
     Uint32 winFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_INPUT_FOCUS | SDL_WINDOW_ALLOW_HIGHDPI;
 
     if (conf.winResizable)
