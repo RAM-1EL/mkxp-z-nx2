@@ -369,6 +369,28 @@ int main(int argc, char *argv[]) {
             setenv(v, dataDir, 0);
         setenv("USERNAME", "Player", 0);
     }
+    /* Ruby's GC, tuned for big Essentials games: Infinite Fusion keeps 1.4
+     * million objects alive, and its title screen spent ~4 s in 42 GCs while
+     * loading messages.dat (Marshal.load of large strings hits the 16 MB
+     * malloc limit again and again). The process has several GB: start with
+     * larger heaps, raise the malloc limits and let old objects pile up more
+     * before a full GC. Read by ruby_options (ruby_gc_set_params). */
+    {
+        static const char *const gcVars[][2] = {
+            { "RUBY_GC_HEAP_0_INIT_SLOTS", "1500000" },
+            { "RUBY_GC_HEAP_1_INIT_SLOTS", "400000" },
+            { "RUBY_GC_HEAP_2_INIT_SLOTS", "200000" },
+            { "RUBY_GC_HEAP_3_INIT_SLOTS", "50000" },
+            { "RUBY_GC_HEAP_4_INIT_SLOTS", "20000" },
+            { "RUBY_GC_HEAP_OLDOBJECT_LIMIT_FACTOR", "4.0" },
+            { "RUBY_GC_MALLOC_LIMIT", "67108864" },
+            { "RUBY_GC_MALLOC_LIMIT_MAX", "268435456" },
+            { "RUBY_GC_OLDMALLOC_LIMIT", "67108864" },
+            { "RUBY_GC_OLDMALLOC_LIMIT_MAX", "536870912" },
+        };
+        for (auto &v : gcVars)
+            setenv(v[0], v[1], 0);
+    }
 #endif
 #endif
     

@@ -84,6 +84,24 @@
  * SDL_ttf will probably never move it from the beginning of the struct. */
 #define TTF_FONT_TO_FT_FACE(font) (*reinterpret_cast<FT_Face *>(font))
 
+#ifdef __SWITCH__
+/* Some Pokémon pixel fonts (Power Green, Infinite Fusion's Fusion Poke Pixel)
+ * store their hhea/typo descender as a positive number. FreeType keeps the
+ * sign, so ascender - descender, i.e. TTF_FontHeight and text_size, came out
+ * at about half the real height and games cut every line of text in half.
+ * Windows reads usWinDescent, unsigned, so the text shows whole there. Flip
+ * the sign before the size is set (TTF_SetFontSize / FT_Set_Char_Size
+ * compute the metrics from these fields). */
+static void nxFixPositiveDescender(FT_Face face)
+{
+	if (!face || !FT_IS_SCALABLE(face) || face->descender <= 0)
+		return;
+	int gap = face->height - (face->ascender - face->descender);
+	face->descender = -face->descender;
+	face->height = face->ascender - face->descender + (gap > 0 ? gap : 0);
+}
+#endif
+
 static SDL_RWops *openBundledFont()
 {
 #ifndef MKXPZ_BUILD_XCODE
@@ -834,6 +852,9 @@ SharedFontState::getFont(Exception &exception, std::string family,
 #else
 		FT_Face face = TTF_FONT_TO_FT_FACE(font);
 #endif // MKXPZ_RETRO
+#ifdef __SWITCH__
+		nxFixPositiveDescender(face);
+#endif
 		/* This is should always be true, but we may as well check... */
 		if (FT_IS_SCALABLE( face ))
 		{

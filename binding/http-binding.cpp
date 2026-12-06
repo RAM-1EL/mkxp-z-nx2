@@ -195,6 +195,18 @@ RB_METHOD_GUARD(httpPostBody) {
 }
 RB_METHOD_GUARD_END
 
+#else
+/* No network on the Switch: answer as desktop mkxp-z does offline, with an
+ * MKXPError ("Failed to GET ..."). Games rescue that one (Infinite Fusion's
+ * download_file: `rescue MKXPError`); a missing method raised NoMethodError
+ * and ended the game. */
+RB_METHOD_GUARD(httpOffline) {
+    RB_UNUSED_PARAM;
+    VALUE url = argc > 0 ? argv[0] : Qnil;
+    const char *u = RB_TYPE_P(url, T_STRING) ? RSTRING_PTR(url) : "?";
+    throw Exception(Exception::MKXPError, "Failed to reach %s (no network on the Switch)", u);
+}
+RB_METHOD_GUARD_END
 #endif // MKXPZ_NO_HTTP
 
 VALUE json2rb(json5pp::value const &v) {
@@ -342,6 +354,10 @@ void httpBindingInit() {
     _rb_define_module_function(mNet, "get", httpGet);
     _rb_define_module_function(mNet, "post", httpPost);
     _rb_define_module_function(mNet, "post_body", httpPostBody);
+#else
+    _rb_define_module_function(mNet, "get", httpOffline);
+    _rb_define_module_function(mNet, "post", httpOffline);
+    _rb_define_module_function(mNet, "post_body", httpOffline);
 #endif
     
     VALUE mNetJSON = rb_define_module_under(mNet, "JSON");

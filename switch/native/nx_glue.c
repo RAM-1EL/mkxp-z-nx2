@@ -41,15 +41,18 @@ void nx_cpu_boost(int on)
 	fprintf(stderr, "[nx] cpu boost %s: rc 0x%x\n", on ? "on" : "off", rc);
 }
 
-/* Memory the process uses and may use, for nx_trace.rb's perf lines (leaks
- * over a long session). Read-only queries. */
+/* Memory for nx_trace.rb's perf lines (leaks over a long session): bytes
+ * malloc has handed out (mallinfo), and the process's total. The system's
+ * own "used" counts the whole heap newlib reserves at startup, so it read
+ * 9116 of 9120 MB from the first frame. Read-only queries. */
+#include <malloc.h>
 int nx2_mem_info(unsigned long long *used, unsigned long long *total)
 {
-	u64 u = 0, t = 0;
-	if (R_FAILED(svcGetInfo(&u, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0)) ||
-	    R_FAILED(svcGetInfo(&t, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0)))
+	u64 t = 0;
+	if (R_FAILED(svcGetInfo(&t, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0)))
 		return -1;
-	*used = u;
+	struct mallinfo mi = mallinfo();
+	*used = (unsigned long long)mi.uordblks;
 	*total = t;
 	return 0;
 }
