@@ -2,7 +2,8 @@
 # opens a grid of keyboard keys over the game; A sends the chosen key to the
 # game (as a real key press: Input.trigger?, triggerex? and the game's own
 # key reads all see it) or assigns it to a button for this game (saved in
-# config.ini's [keys.<game>]); B or the menu button closes it.
+# config.ini's [keys.<game>]); B or the menu button closes it. Its last row
+# shows or hides the FPS counter (NXFps, top left of the screen).
 #
 # Loaded before the game's scripts: the Input methods and constants are
 # taken now, so the menu still works when a game rewrites Input.
@@ -14,6 +15,7 @@ module NXKeys
     %w[A B C D E F G H I J K L],
     %w[M N O P Q R S T U V W X],
     %w[Y Z 0 1 2 3 4 5 6 7 8 9],
+    ["NX_FPS"], # not a key: the FPS counter, on or off
   ]
   LABELS = { "Escape" => "Esc", "Return" => "Entrée", "Space" => "Espace",
              "Backspace" => "Retour", "Delete" => "Suppr", "Left Shift" => "Maj",
@@ -62,9 +64,12 @@ module NXKeys
       case @mode
       when :grid
         if IN_TRIGGER.call(K_BACK) then break
+        elsif IN_TRIGGER.call(K_OK) && key == "NX_FPS"
+          NXFps.on = !NXFps.on
+          @msg = NXFps.on ? "Compteur FPS affiché (en haut à gauche)" : "Compteur FPS masqué"
         elsif IN_TRIGGER.call(K_OK) then @mode = :action; @act = 0
-        elsif IN_REPEAT.call(K_UP) then @row = (@row - 1) % KEYS.size
-        elsif IN_REPEAT.call(K_DOWN) then @row = (@row + 1) % KEYS.size
+        elsif IN_REPEAT.call(K_UP) then @row = (@row - 1) % KEYS.size; fit_col
+        elsif IN_REPEAT.call(K_DOWN) then @row = (@row + 1) % KEYS.size; fit_col
         elsif IN_REPEAT.call(K_LEFT) then @col = (@col - 1) % KEYS[@row].size
         elsif IN_REPEAT.call(K_RIGHT) then @col = (@col + 1) % KEYS[@row].size
         else redraw = false
@@ -123,6 +128,11 @@ module NXKeys
     @open = false
   end
 
+  # Rows have different lengths (the FPS row has one entry)
+  def self.fit_col
+    @col = [@col, KEYS[@row].size - 1].min
+  end
+
   def self.close_overlay
     if @sprite && !@sprite.disposed?
       @sprite.bitmap.dispose if @sprite.bitmap && !@sprite.bitmap.disposed?
@@ -140,6 +150,7 @@ module NXKeys
   end
 
   def self.label(k)
+    return (NXFps.on ? "Compteur FPS : affiché" : "Compteur FPS : masqué") if k == "NX_FPS"
     LABELS[k] || k
   end
 
@@ -166,6 +177,14 @@ module NXKeys
     KEYS.each_with_index do |row, r|
       row.each_with_index do |key, c|
         x = pad + c * (cw + gap)
+        if row.size == 1
+          # A whole-width entry (FPS counter)
+          sel = r == @row
+          b.fill_rect(pad, top + r * (ch + gap), tw, ch, sel ? Color.new(90, 150, 255) : Color.new(40, 46, 64))
+          font(b, ch * 0.42, true, sel ? Color.new(255, 255, 255) : Color.new(200, 206, 220))
+          b.draw_text(pad, top + r * (ch + gap), tw, ch, label(key), 1)
+          next
+        end
         y = top + r * (ch + gap)
         sel = r == @row && c == @col
         b.fill_rect(x, y, cw, ch, sel ? Color.new(90, 150, 255) : Color.new(40, 46, 64))
@@ -218,10 +237,79 @@ module NXKeys
   end
 end
 
+# The FPS counter: frames the game shows per second (Graphics.update calls),
+# in the top left corner, redrawn once a second. Shown or hidden from the
+# key menu; off at each launch.
+module NXFps
+  @on = false
+  @frames = 0
+  @since = nil
+  @fps = nil
+
+  class << self
+    attr_reader :on
+
+    def on=(v)
+      @on = v
+      v ? (@frames = 0; @since = now; @fps = nil) : dispose
+    end
+
+    def now
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    def tick
+      return unless @on
+      @frames += 1
+      t = now
+      if t - @since >= 1.0
+        @fps = (@frames / (t - @since)).round
+        @frames = 0
+        @since = t
+        draw
+      elsif !@sprite || @sprite.disposed?
+        draw
+      end
+    rescue StandardError => e
+      NXCompat.log("fps counter failed: #{e.class}: #{e.message}") if defined?(NXCompat)
+      @on = false
+    end
+
+    def draw
+      h = NXKeys::REAL_H.call
+      size = [[h / 22, 12].max, 40].min
+      if !@sprite || @sprite.disposed? || @size != size
+        dispose
+        @size = size
+        @sprite = Sprite.new
+        @sprite.z = 0x7ffffffe # under the key menu, above the game
+        @sprite.x = @sprite.y = 2
+        @sprite.bitmap = Bitmap.new(size * 4, size + size / 3)
+      end
+      b = @sprite.bitmap
+      b.clear
+      b.fill_rect(0, 0, b.width, b.height, Color.new(0, 0, 0, 150))
+      b.font.size = size
+      b.font.bold = true
+      b.font.color = !@fps ? Color.new(220, 220, 220) : @fps >= 38 ? Color.new(120, 235, 140) : @fps >= 25 ? Color.new(250, 210, 90) : Color.new(255, 110, 100)
+      b.draw_text(0, 0, b.width, b.height, @fps ? "#{@fps} FPS" : "-- FPS", 1)
+    end
+
+    def dispose
+      if @sprite && !@sprite.disposed?
+        @sprite.bitmap.dispose if @sprite.bitmap && !@sprite.bitmap.disposed?
+        @sprite.dispose
+      end
+      @sprite = nil
+    end
+  end
+end
+
 class << Graphics
   alias_method :nx_keys_update, :update
   def update(*args)
     nx_keys_update(*args)
+    NXFps.tick unless defined?(NXThreads) && NXThreads.current
     # Opened from the game's main code only (not from a thread nx_compat.rb
     # runs as a fiber)
     if !NXKeys.open? && !(defined?(NXThreads) && NXThreads.current) && NX2.menu_requested?
