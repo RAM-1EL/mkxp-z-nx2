@@ -30,7 +30,13 @@ struct TexPoolPrivate;
 class TexPool
 {
 public:
+#ifdef __SWITCH__
+	/* Creating a texture and its FBO costs ~4 ms through zink: keep more
+	 * of them (Essentials rebuilds ~100 small window bitmaps per menu). */
+	TexPool(uint32_t maxMemSize = 256u << 20);
+#else
 	TexPool(uint32_t maxMemSize = 20000000 /* 20 MB */);
+#endif
 	~TexPool();
 
 	TEXFBO request(Exception &exception, int width, int height);
@@ -43,5 +49,13 @@ public:
 private:
 	TexPoolPrivate *p;
 };
+
+#ifdef __SWITCH__
+/* Pool hits, misses, microseconds spent creating textures on a miss,
+ * microseconds spent clearing new bitmaps (NX2.texpool_stats). */
+struct NxPoolStats { unsigned long long hits, misses, missUs, clearUs; };
+extern NxPoolStats nxPoolStats;
+unsigned long long nxNowUs();
+#endif
 
 #endif // TEXPOOL_H

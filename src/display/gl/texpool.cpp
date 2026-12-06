@@ -30,6 +30,15 @@
 #include <utility>
 #include <assert.h>
 #include <string.h>
+#ifdef __SWITCH__
+#include <chrono>
+NxPoolStats nxPoolStats;
+unsigned long long nxNowUs()
+{
+	return std::chrono::duration_cast<std::chrono::microseconds>(
+	    std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+#endif
 
 typedef std::pair<uint16_t, uint16_t> Size;
 
@@ -120,6 +129,9 @@ TEXFBO TexPool::request(Exception &exception, int width, int height)
 
 		p->memSize -= byteCount(size);
 		--p->objCount;
+#ifdef __SWITCH__
+		++nxPoolStats.hits;
+#endif
 
 //		Debug() << "TexPool: <?+> (" << width << height << ")";
 
@@ -136,9 +148,16 @@ TEXFBO TexPool::request(Exception &exception, int width, int height)
 	}
 
 	/* Nope, create it instead */
+#ifdef __SWITCH__
+	unsigned long long t0 = nxNowUs();
+#endif
 	TEXFBO::init(cnode.obj);
 	TEXFBO::allocEmpty(cnode.obj, width, height);
 	TEXFBO::linkFBO(cnode.obj);
+#ifdef __SWITCH__
+	++nxPoolStats.misses;
+	nxPoolStats.missUs += nxNowUs() - t0;
+#endif
 
 //	Debug() << "TexPool: <?-> (" << width << height << ")";
 
@@ -162,6 +181,15 @@ void TexPool::release(TEXFBO &obj)
 	}
 
 	Size size(obj.width, obj.height);
+
+#ifdef __SWITCH__
+	/* A huge texture (a tileset) would evict every small one: drop it. */
+	if (byteCount(size) > p->maxMemSize / 8)
+	{
+		TEXFBO::fini(obj);
+		return;
+	}
+#endif
 
 	uint32_t newMemSize = p->memSize + byteCount(size);
 

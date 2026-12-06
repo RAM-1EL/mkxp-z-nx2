@@ -1444,7 +1444,13 @@ void Bitmap::initFromDimensions(Exception &exception, int width, int height, boo
         p->diff.resize(CEIL_DIV_DIFF_TILE_SIZE(width) * CEIL_DIV_DIFF_TILE_SIZE(height));
     p->path.clear();
 #endif // MKXPZ_RETRO
+#ifdef __SWITCH__
+    unsigned long long nxClearT0 = nxNowUs();
+#endif
     GUARD(clear(exception));
+#ifdef __SWITCH__
+    nxPoolStats.clearUs += nxNowUs() - nxClearT0;
+#endif
 }
 
 Bitmap::Bitmap(Exception &exception, void *pixeldata, int width, int height, bool useDiff) :
@@ -5859,7 +5865,16 @@ void Bitmap::releaseResources()
 #else
         SDL_FreeSurface(p->surface);
 #endif // MKXPZ_RETRO
+#ifdef __SWITCH__
+    /* Upstream chains the texture release on "no CPU surface", so every
+     * bitmap still holding its decoded surface (images loaded from files)
+     * leaked its texture and FBO. A mega surface bitmap has no texture. */
+    if (p->megaSurface)
+        ;
     else if (p->animation.enabled) {
+#else
+    else if (p->animation.enabled) {
+#endif
         p->animation.enabled = false;
         p->animation.playing = false;
         for (BitmapFrame &frame : p->animation.frames)

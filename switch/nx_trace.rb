@@ -498,15 +498,30 @@ module NXTrace
     end
   end
 
+  # Texture pool since the last call: "pool 90 hits 5 new (12 ms) clear 30 ms".
+  def self.pool_delta
+    st = (NX2.texpool_stats rescue nil)
+    return "" unless st
+    prev = @pool_prev || st
+    @pool_prev = st
+    d = st.zip(prev).map { |a, b| a - b }
+    return "" if d[0] + d[1] == 0
+    format("; pool %d hits %d new (%d ms) clear %d ms", d[0], d[1], d[2] / 1000, d[3] / 1000)
+  rescue Exception
+    ""
+  end
+
   def self.prof_report(frame_ms)
+    pool = pool_delta
     top = @prof.sort_by { |_, v| -v[1] }.first(8)
     total = @prof.sum { |_, v| v[1] } * 1000
     parts = top.map { |k, v| "#{k} #{v[0]}x #{(v[1] * 1000).round} ms" }
-    log("  in: #{parts.join(', ')}; measured #{total.round} of #{frame_ms} ms") unless parts.empty?
+    log("  in: #{parts.join(', ')}; measured #{total.round} of #{frame_ms} ms#{pool}") unless parts.empty?
   rescue Exception
   end
 
   def self.prof_reset
+    pool_delta if @prof.any? { |k, _| k.start_with?("Bitmap") }
     @prof.clear
   end
 
