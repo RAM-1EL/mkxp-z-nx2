@@ -668,6 +668,163 @@ module NXObjectId
 end
 Object.include(NXObjectId)
 
+# Ruby 1.8 regexps written byte by byte for UTF-8 text (Pokemon Uranium's
+# CJK Utilities: /\xef\xbc[\x90-\x99]/ for full-width digits), which Ruby
+# 3 refuses to compile ("too short escaped multibyte character"), or
+# compiles as binary regexps that raise Encoding::CompatibilityError on the
+# first accented message. The game's scripts are rewritten as they load
+# (NXCompat.fix_script, called by binding-mri.cpp): a literal made only of
+# byte escapes becomes the class of the UTF-8 characters it matched; one
+# that still does not compile gets its lone \x80-\xFF escapes as the same
+# code points (control-character ranges); /.../n with #{} loses its n.
+module NXRegexFix
+  # Regexp literals: after an operator/keyword (not a division), body may
+  # hold escapes and [...] classes containing "/".
+  LIT = Regexp.new('(?<pre>(?:[=(,|&!~{\\[;?:]|\\bwhen|\\bthen|\\breturn|\\bif|\\bunless|\\band|\\bor|\\bnot)\\s*)/(?<body>(?:\\\\.|\\[(?:\\\\.|[^\\]\\\\\\n])*\\]|[^/\\\\\\n\\[])+)/(?<flags>[mixneus]*)')
+
+  LITB = Regexp.new(LIT.source, Regexp::NOENCODING)
+
+  # body made only of \xHH bytes, [..] byte classes, (?:..) groups and |:
+  # the UTF-8 characters it matches, as a character class. nil otherwise.
+  def self.convert(body)
+    @s = body; @i = 0
+    alts = parse_alt
+    return nil if !alts || @i != @s.size
+    cps = []
+    alts.each do |seq|
+      return nil if seq.size > 4
+      combos = seq.inject(1) { |n, set| n * set.size }
+      return nil if combos > 300_000
+      prod = [[]]
+      seq.each { |set| prod = prod.flat_map { |p| set.map { |b| p + [b] } } }
+      prod.each do |bytes|
+        str = bytes.pack("C*").force_encoding("UTF-8")
+        next unless str.valid_encoding? && str.length == 1
+        cps << str.ord
+      end
+    end
+    return nil if cps.empty?
+    cps.sort!.uniq!
+    ranges = []
+    cps.each { |c| ranges.last && ranges.last[1] == c - 1 ? ranges.last[1] = c : ranges << [c, c] }
+    "(?:[" + ranges.map { |a, b| a == b ? format("\\u{%x}", a) : format("\\u{%x}-\\u{%x}", a, b) }.join + "])"
+  end
+
+  # alternatives: array of sequences; sequence: array of byte sets
+  def self.parse_alt
+    alts = []
+    loop do
+      seqs = parse_seq or return nil
+      alts.concat(seqs)
+      break unless @s[@i] == "|"
+      @i += 1
+    end
+    alts
+  end
+
+  # a sequence may contain groups: returns the expanded list of sequences
+  def self.parse_seq
+    seqs = [[]]
+    while @i < @s.size && @s[@i] != "|" && @s[@i] != ")"
+      if @s[@i, 3] == "(?:"
+        @i += 3
+        inner = parse_alt or return nil
+        return nil unless @s[@i] == ")"
+        @i += 1
+        seqs = seqs.flat_map { |q| inner.map { |r| q + r } }
+      elsif @s[@i] == "["
+        set = parse_class or return nil
+        seqs.each { |q| q << set }
+      elsif (b = parse_byte)
+        seqs.each { |q| q << [b] }
+      else
+        return nil
+      end
+      return nil if seqs.size > 64
+    end
+    seqs
+  end
+
+  def self.parse_byte
+    if @s[@i, 2] =~ /\A\\x\z/ && @s[@i + 2, 2] =~ /\A\h\h\z/
+      @i += 4
+      return @s[@i - 2, 2].hex
+    end
+    nil
+  end
+
+  def self.parse_class
+    @i += 1
+    set = []
+    while @s[@i] != "]"
+      a = parse_byte or return nil
+      if @s[@i] == "-"
+        @i += 1
+        b = parse_byte or return nil
+        set.concat((a..b).to_a)
+      else
+        set << a
+      end
+    end
+    @i += 1
+    set.uniq
+  end
+
+  def self.compiles?(lit)
+    RubyVM::InstructionSequence.compile(lit)
+    true
+  rescue SyntaxError
+    false
+  end
+
+  # \xHH >= 0x80 written alone (control-character ranges in classes): the
+  # Unicode code point of the same number.
+  def self.as_codepoints(body)
+    body.gsub(/\\x([89a-fA-F]\h)/) { format("\\u%04X", $1.hex) }
+  end
+
+  def self.fix(src)
+    return [src, 0] unless src.include?("/")
+    n = 0
+    enc = src.encoding
+    out = src.b.gsub(LITB) do
+      m = $~
+      body, flags = m[:body], m[:flags]
+      if body =~ /\\x[89a-fA-F]\h/
+        if (c = convert(body))
+          n += 1
+          "#{m[:pre]}/#{c}/#{flags.delete("n")}"
+        elsif compiles?("/#{body}/#{flags}")
+          m[0]
+        elsif compiles?("/#{as_codepoints(body)}/#{flags.delete("n")}")
+          n += 1
+          "#{m[:pre]}/#{as_codepoints(body)}/#{flags.delete("n")}"
+        else
+          m[0]
+        end
+      elsif flags.include?("n") && body.include?('#{')
+        n += 1
+        "#{m[:pre]}/#{body}/#{flags.delete("n")}"
+      else
+        m[0]
+      end
+    end
+    [n > 0 ? out.force_encoding(enc) : src, n]
+  end
+end
+
+module NXCompat
+  def self.fix_script(name, src)
+    return src if ruby3_game? || !(src.include?("\\x") || src.include?("/n"))
+    out, n = NXRegexFix.fix(src)
+    log("script #{name}: #{n} Ruby 1.8 regexps converted") if n > 0
+    out
+  rescue Exception => e
+    log("script #{name}: regexp conversion failed (#{e.class})")
+    src
+  end
+end
+
 # DLLs some games load through Win32API that have no Switch equivalent.
 # Pokemon Uranium (Nuri Yuri's scripts) raises LoadError unless "RGSS
 # Linker.dll" initialises, then loads "RGSS FmodEx.dll" through it and plays

@@ -1163,6 +1163,28 @@ bool evalScript(VALUE string, const char *filename)
 
 #define SCRIPT_SECTION_FMT (rgssVer >= 3 ? "{%04ld}" : "Section%03ld")
 
+static VALUE nxFixScriptCall(VALUE args)
+{
+    return rb_funcall(rb_ary_entry(args, 0), rb_intern("fix_script"), 2,
+                      rb_ary_entry(args, 1), rb_ary_entry(args, 2));
+}
+
+static VALUE nxFixScript(VALUE src, VALUE name)
+{
+    if (!rb_const_defined(rb_cObject, rb_intern("NXCompat")))
+        return src;
+    VALUE mod = rb_const_get(rb_cObject, rb_intern("NXCompat"));
+    if (!rb_respond_to(mod, rb_intern("fix_script")))
+        return src;
+    int state = 0;
+    VALUE out = rb_protect(nxFixScriptCall, rb_ary_new3(3, mod, name, src), &state);
+    if (state) {
+        rb_set_errinfo(Qnil);
+        return src;
+    }
+    return RB_TYPE_P(out, T_STRING) ? out : src;
+}
+
 static void runRMXPScripts(BacktraceData &btData) {
     const Config &conf = shState->rtData().config;
     const std::string &scriptPack = conf.game.scripts;
@@ -1307,6 +1329,9 @@ static void runRMXPScripts(BacktraceData &btData) {
             
             int state;
             
+            /* Old games' Ruby 1.8 regexps, rewritten for Ruby 3 before they
+             * are parsed (switch/nx_compat.rb, NXCompat.fix_script). */
+            string = nxFixScript(string, rb_ary_entry(script, 1));
             evalString(string, fname, &state);
             if (state)
                 break;
