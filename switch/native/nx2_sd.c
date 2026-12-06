@@ -53,33 +53,33 @@ void nx2_migrate(void)
 		return;
 	fprintf(stderr, "[nx2] moving %s to the NX2 layout\n", OLD_ROOT);
 
-	/* Saves: native/saves/<game> -> saves/<game>. A folder of the same name
-	 * there (the libretro build's) is kept as <game>.libretro-old. */
+	/* Saves: native/saves/<game> -> saves/<game>. (The libretro build keeps
+	 * its saves elsewhere, in saves/mkxp-z/Saves/.) When saves/<game> exists
+	 * already, it holds NX2's own, newer saves: they stay in place, and the
+	 * old folder (an older "native" build run again) is moved next to them as
+	 * <game>.native-old. Nothing is deleted. */
 	DIR *d = opendir(OLD_ROOT "/saves");
 	if (d) {
 		struct dirent *e;
 		while ((e = readdir(d))) {
 			if (e->d_name[0] == '.')
 				continue;
-			char from[512], to[512];
+			char from[512], to[600];
 			snprintf(from, sizeof(from), OLD_ROOT "/saves/%s", e->d_name);
 			snprintf(to, sizeof(to), NX2_SAVES "/%s", e->d_name);
 			if (exists(to)) {
-				char keep[560];
-				snprintf(keep, sizeof(keep), "%s.libretro-old", to);
-				for (int i = 2; exists(keep) && i < 100; i++)
-					snprintf(keep, sizeof(keep), "%s.libretro-old%d", to, i);
-				if (rename(to, keep) == 0)
-					fprintf(stderr, "[nx2] kept %s as %s\n", to, keep);
-				else
-					fprintf(stderr, "[nx2] could not rename %s (%d): %s stays in place\n", to, errno, from);
+				char base[560];
+				snprintf(base, sizeof(base), "%s", to);
+				snprintf(to, sizeof(to), "%s.native-old", base);
+				for (int i = 2; exists(to) && i < 100; i++)
+					snprintf(to, sizeof(to), "%s.native-old%d", base, i);
 			}
-			if (!exists(to)) {
-				if (rename(from, to) == 0)
-					fprintf(stderr, "[nx2] saves: %s -> %s\n", from, to);
-				else
-					fprintf(stderr, "[nx2] could not move %s (%d)\n", from, errno);
-			}
+			if (exists(to))
+				fprintf(stderr, "[nx2] %s stays in place: no free name\n", from);
+			else if (rename(from, to) == 0)
+				fprintf(stderr, "[nx2] saves: %s -> %s\n", from, to);
+			else
+				fprintf(stderr, "[nx2] could not move %s (%d)\n", from, errno);
 		}
 		closedir(d);
 	}
@@ -120,35 +120,88 @@ static void trim(char *s)
 		s[--n] = 0;
 }
 
+/* One line of f without its line break, malloc'd (any length), or NULL at
+ * the end of the file. */
+static char *read_line(FILE *f)
+{
+	size_t n = 0, cap = 128;
+	char *s = malloc(cap);
+	int c;
+	if (!s)
+		return NULL;
+	while ((c = fgetc(f)) != EOF && c != '\n') {
+		if (n + 1 >= cap) {
+			char *t = realloc(s, cap *= 2);
+			if (!t) {
+				free(s);
+				return NULL;
+			}
+			s = t;
+		}
+		s[n++] = (char)c;
+	}
+	if (c == EOF && n == 0) {
+		free(s);
+		return NULL;
+	}
+	while (n && s[n - 1] == '\r')
+		n--;
+	s[n] = 0;
+	return s;
+}
+
+/* Cuts a comment: ";" or "#" at the start of the line or after a space, so
+ * that names holding them ("Pokemon #2") are kept. */
+static void strip_comment(char *s)
+{
+	for (char *p = s; *p; p++)
+		if ((*p == ';' || *p == '#') && (p == s || p[-1] == ' ' || p[-1] == '\t')) {
+			*p = 0;
+			return;
+		}
+}
+
+/* "[keys.Name]" (spaces around allowed) -> "keys.Name" in name; 0 if the
+ * line is not a section header. Read before comments are cut, as a game's
+ * name may hold ";" or "#". */
+static int line_header(const char *line, char *name, size_t n)
+{
+	while (*line == ' ' || *line == '\t')
+		line++;
+	if (line[0] != '[')
+		return 0;
+	const char *end = strrchr(line, ']');
+	size_t len = end ? (size_t)(end - line - 1) : strlen(line + 1);
+	snprintf(name, n, "%.*s", (int)len, line + 1);
+	trim(name);
+	return 1;
+}
+
 /* Calls fn(section, key, value) for each "key = value" line */
 static void ini_each(void (*fn)(const char *, const char *, const char *, void *), void *ud)
 {
 	FILE *f = fopen(NX2_CONFIG, "rb");
 	if (!f)
 		return;
-	char line[512], section[128] = "";
-	while (fgets(line, sizeof(line), f)) {
-		char *c = strpbrk(line, ";#");
-		if (c)
-			*c = 0;
-		trim(line);
-		if (!line[0])
-			continue;
-		if (line[0] == '[') {
-			char *end = strchr(line, ']');
-			if (end)
-				*end = 0;
-			snprintf(section, sizeof(section), "%s", line + 1);
-			trim(section);
+	char section[300] = "";
+	char *line;
+	while ((line = read_line(f))) {
+		if (line_header(line, section, sizeof(section))) {
+			free(line);
 			continue;
 		}
+		strip_comment(line);
+		trim(line);
 		char *eq = strchr(line, '=');
-		if (!eq)
+		if (!eq) {
+			free(line);
 			continue;
+		}
 		*eq = 0;
 		char key[128], value[256];
 		snprintf(key, sizeof(key), "%s", line);
 		snprintf(value, sizeof(value), "%s", eq + 1);
+		free(line);
 		trim(key);
 		trim(value);
 		fn(section, key, value, ud);
@@ -177,6 +230,20 @@ static void opt_cb(const char *section, const char *key, const char *value, void
 		opts.trace = on(value);
 	else if (!strcasecmp(key, "menu"))
 		snprintf(opts.menu, sizeof(opts.menu), "%s", !strcasecmp(value, "none") ? "" : value);
+}
+
+/* nx2_keymap_save replaces config.ini in three steps (config.ini ->
+ * config.ini.bak, config.ini.tmp -> config.ini, remove .bak), as the SD
+ * card's rename does not replace an existing file. If the console stopped
+ * in between, config.ini is missing: the complete copy left is put back. */
+static void config_recover(void)
+{
+	if (exists(NX2_CONFIG))
+		return;
+	if (exists(NX2_CONFIG ".tmp") && rename(NX2_CONFIG ".tmp", NX2_CONFIG) == 0)
+		fprintf(stderr, "[nx2] %s restored from .tmp\n", NX2_CONFIG);
+	else if (exists(NX2_CONFIG ".bak") && rename(NX2_CONFIG ".bak", NX2_CONFIG) == 0)
+		fprintf(stderr, "[nx2] %s restored from .bak\n", NX2_CONFIG);
 }
 
 static void write_default_config(void)
@@ -222,6 +289,7 @@ const Nx2Options *nx2_options(void)
 	opts.yjit = 1;
 	opts.trace = 0;
 	snprintf(opts.menu, sizeof(opts.menu), "MINUS");
+	config_recover();
 	if (!exists(NX2_CONFIG))
 		write_default_config();
 	ini_each(opt_cb, NULL);
@@ -321,32 +389,26 @@ static void global_cb(const char *section, const char *key, const char *value, v
 /* "  ZL = F8 ; comment" -> does its key name equal button? */
 static int line_is(const char *line, const char *button)
 {
-	char buf[512];
-	snprintf(buf, sizeof(buf), "%s", line);
-	char *c = strpbrk(buf, ";#");
-	if (c)
-		*c = 0;
-	char *eq = strchr(buf, '=');
-	if (!eq)
+	char *buf = strdup(line);
+	if (!buf)
 		return 0;
-	*eq = 0;
-	trim(buf);
-	return !strcasecmp(buf, button);
+	strip_comment(buf);
+	char *eq = strchr(buf, '=');
+	int is = 0;
+	if (eq) {
+		*eq = 0;
+		trim(buf);
+		is = !strcasecmp(buf, button);
+	}
+	free(buf);
+	return is;
 }
 
-static int line_header(const char *line, char *name, size_t n)
+static void free_lines(char **lines, size_t n)
 {
-	char buf[512];
-	snprintf(buf, sizeof(buf), "%s", line);
-	trim(buf);
-	if (buf[0] != '[')
-		return 0;
-	char *end = strchr(buf, ']');
-	if (end)
-		*end = 0;
-	snprintf(name, n, "%s", buf + 1);
-	trim(name);
-	return 1;
+	for (size_t i = 0; i < n; i++)
+		free(lines[i]);
+	free(lines);
 }
 
 int nx2_keymap_save(const char *button, const char *key)
@@ -362,29 +424,30 @@ int nx2_keymap_save(const char *button, const char *key)
 	FILE *f = fopen(NX2_CONFIG, "rb");
 	char **lines = NULL;
 	size_t n = 0, cap = 0;
-	char buf[512];
-	while (f && fgets(buf, sizeof(buf), f)) {
-		size_t l = strlen(buf);
-		while (l && (buf[l - 1] == '\n' || buf[l - 1] == '\r'))
-			buf[--l] = 0;
+	char *line;
+	while (f && (line = read_line(f))) {
 		if (n == cap) {
-			cap = cap ? cap * 2 : 64;
-			lines = realloc(lines, cap * sizeof(*lines));
+			char **t = realloc(lines, (cap = cap ? cap * 2 : 64) * sizeof(*lines));
+			if (!t) {
+				free(line);
+				fclose(f);
+				free_lines(lines, n);
+				return -1;
+			}
+			lines = t;
 		}
-		lines[n++] = strdup(buf);
+		lines[n++] = line;
 	}
 	if (f)
 		fclose(f);
 
 	char sec[300], name[300];
 	snprintf(sec, sizeof(sec), "keys.%s", game_name);
-	ssize_t head = -1, end = (ssize_t)n, last = -1, hit = -1;
+	ssize_t head = -1, last = -1, hit = -1;
 	for (size_t i = 0; i < n; i++) {
 		if (line_header(lines[i], name, sizeof(name))) {
-			if (head >= 0) {
-				end = (ssize_t)i;
+			if (head >= 0)
 				break;
-			}
 			if (!strcasecmp(name, sec))
 				head = (ssize_t)i;
 			continue;
@@ -396,13 +459,10 @@ int nx2_keymap_save(const char *button, const char *key)
 		if (hit < 0 && line_is(lines[i], button))
 			hit = (ssize_t)i;
 	}
-	(void)end;
 
 	FILE *o = fopen(NX2_CONFIG ".tmp", "wb");
 	if (!o) {
-		for (size_t i = 0; i < n; i++)
-			free(lines[i]);
-		free(lines);
+		free_lines(lines, n);
 		return -1;
 	}
 	ssize_t after = hit >= 0 ? hit : (last >= 0 ? last : head);
@@ -418,18 +478,29 @@ int nx2_keymap_save(const char *button, const char *key)
 	}
 	if (head < 0 && value)
 		fprintf(o, "%s[%s]\n%s = %s\n", n && lines[n - 1][0] ? "\n" : "", sec, button, value);
-	for (size_t i = 0; i < n; i++)
-		free(lines[i]);
-	free(lines);
-	if (fclose(o) != 0) {
+	free_lines(lines, n);
+	/* A short write (SD card full) must not replace the good file */
+	int bad = fflush(o) != 0 || ferror(o);
+	if (fclose(o) != 0 || bad) {
+		remove(NX2_CONFIG ".tmp");
+		fprintf(stderr, "[nx2] could not write %s.tmp\n", NX2_CONFIG);
+		return -1;
+	}
+	/* The SD card's rename does not replace a file: the old config.ini is
+	 * set aside first, so that a complete copy exists at every moment
+	 * (config_recover puts it back after a power cut). */
+	remove(NX2_CONFIG ".bak");
+	if (exists(NX2_CONFIG) && rename(NX2_CONFIG, NX2_CONFIG ".bak") != 0) {
+		fprintf(stderr, "[nx2] could not set %s aside (%d)\n", NX2_CONFIG, errno);
 		remove(NX2_CONFIG ".tmp");
 		return -1;
 	}
-	remove(NX2_CONFIG);
 	if (rename(NX2_CONFIG ".tmp", NX2_CONFIG) != 0) {
 		fprintf(stderr, "[nx2] could not save %s (%d)\n", NX2_CONFIG, errno);
+		rename(NX2_CONFIG ".bak", NX2_CONFIG);
 		return -1;
 	}
+	remove(NX2_CONFIG ".bak");
 	map_set(button, value ? value : "none");
 	fprintf(stderr, "[nx2] saved [%s] %s = %s\n", sec, button, value ? value : "(removed)");
 	return 0;
