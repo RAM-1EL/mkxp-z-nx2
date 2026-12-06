@@ -74,6 +74,12 @@ public:
 #endif // MKXPZ_RETRO
     void setDefaultFontFamily(const std::string &family);
 
+#if defined(__SWITCH__) && !defined(MKXPZ_RETRO)
+	/* Windows fonts a game asks for but neither it nor sdmc:/mkxp/fonts/
+	 * has: use a free font with the same metrics, if present. */
+	void nxAddFallbackSubs();
+#endif
+
 #ifdef MKXPZ_RETRO
 	FT_Library getLibrary() const noexcept;
 #endif // MKXPZ_RETRO

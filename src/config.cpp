@@ -178,11 +178,7 @@ void Config::read(int argc, char *argv[], int forceRgssVersion) {
         {"rgssVersion", 0},
         {"debugMode", false},
         {"displayFPS", false},
-#ifdef __SWITCH__
-        {"printFPS", true}, // "FPS: n" each second in mkxp-err.log (bring-up)
-#else
         {"printFPS", false},
-#endif
         {"winResizable", true},
         {"fullscreen", false},
         {"fixedAspectRatio", true},

@@ -21,6 +21,8 @@
 
 #ifdef __SWITCH__
 #include "nx_gamefs.h"
+#include <physfs.h>
+#include <sys/stat.h>
 extern "C" void nx_mark(const char *what);
 #  define NX_MARK(s) nx_mark(s)
 #else
@@ -193,11 +195,21 @@ struct SharedStatePrivate
 				throw e;
 		}
 
+#ifdef __SWITCH__
+		/* Fonts shared by all games (e.g. the Windows fonts fangames
+		 * expect), seen as the game's Fonts/ folder. */
+		mkdir("sdmc:/mkxp/fonts", 0777);
+		if (!PHYSFS_mount("sdmc:/mkxp/fonts", "Fonts", 1))
+			Debug() << "[fonts] sdmc:/mkxp/fonts not mounted:" << PHYSFS_getErrorByCode(PHYSFS_getLastErrorCode());
+#endif
 		if (config.pathCache)
 			fileSystem.createPathCache();
 
 		NX_MARK("state: path cache done, font sets next");
 		fileSystem.initFontSets(fontState);
+#ifdef __SWITCH__
+		fontState.nxAddFallbackSubs();
+#endif
 		NX_MARK("state: font sets done");
 #endif // MKXPZ_RETRO
 

@@ -1410,8 +1410,11 @@ static void mriBindingExecute() {
     mriBindingInit();
 #ifdef __SWITCH__
     nx_mark("binding init done, running scripts");
-    /* Each script Ruby compiles (the game's eval'd files included) goes to
-     * mkxp-err.log, to place native crashes; YJIT's state with it. */
+    /* With the trace file (sdmc:/mkxp/native/trace): each script Ruby
+     * compiles (the game's eval'd files included) goes to mkxp-err.log, to
+     * place native crashes; YJIT's state with it. */
+    if (FILE *tf = fopen("sdmc:/mkxp/native/trace", "rb")) {
+    fclose(tf);
     rb_eval_string(
         "$nx_tp_compiled = TracePoint.new(:script_compiled) { |tp|\n"
         "  begin\n"
@@ -1420,6 +1423,7 @@ static void mriBindingExecute() {
         "  end\n"
         "}\n"
         "$nx_tp_compiled.enable\n");
+    }
 #endif
     
     std::string &customScript = conf.customScript;

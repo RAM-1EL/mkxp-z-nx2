@@ -956,6 +956,33 @@ _TTF_Font *SharedFontState::openBundled(int size)
 }
 #endif // MKXPZ_RETRO
 
+#if defined(__SWITCH__) && !defined(MKXPZ_RETRO)
+void SharedFontState::nxAddFallbackSubs()
+{
+	/* Metric-compatible first (same character widths, so text stays inside
+	 * its boxes), then the closest free fonts. */
+	static const char *const pairs[][2] = {
+		{"arial", "liberation sans"},
+		{"arial narrow", "liberation sans narrow"},
+		{"times new roman", "liberation serif"},
+		{"courier new", "liberation mono"},
+		{"verdana", "dejavu sans"},
+		{"tahoma", "dejavu sans condensed"},
+		{"tahoma", "dejavu sans"},
+		{"segoe ui", "dejavu sans"},
+	};
+	for (const auto &pr : pairs)
+	{
+		if (p->subs.contains(pr[0]) || !p->sets[pr[0]]->empty())
+			continue;
+		if (p->sets[pr[1]]->empty())
+			continue;
+		p->subs.insert(pr[0], pr[1]);
+		Debug() << "[fonts]" << pr[0] << "missing, using" << pr[1];
+	}
+}
+#endif
+
 void SharedFontState::setDefaultFontFamily(const std::string &family) {
     p->defaultFamily = family;
 }
