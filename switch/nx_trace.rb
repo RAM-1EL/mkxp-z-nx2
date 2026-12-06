@@ -196,6 +196,7 @@ module Graphics
       if @nx_trace_n % 20 == 0
         NXTrace.log("at " + here.join(" < ")[0, 300])
       end
+      NXTrace.game_thread = ::Thread.current
       r = nx_trace_update(*a)
       @nx_trace_last = (Process.clock_gettime(Process::CLOCK_MONOTONIC) rescue nil)
       @nx_trace_gc = GC.count
@@ -486,7 +487,11 @@ end
 module NXTrace
   @samples = Hash.new(0)
   @nsamples = 0
-  MAIN = ::Thread.current
+  # The thread running the game's scripts. On the Switch, the thread that
+  # loads this file read back the sampler's own stack: Thread.main, checked
+  # against the sampler thread at each sample.
+  MAIN = ::Thread.main
+  @diag = false
 
   def self.sample_key(locs)
     return "?" unless locs
@@ -497,9 +502,22 @@ module NXTrace
   end
 
   def self.sample_once
-    locs = MAIN.backtrace_locations(0, 12)
+    target = MAIN
+    target = @game_thread if @game_thread && @game_thread.alive?
+    same = target.equal?(::Thread.current)
+    locs = same ? nil : target.backtrace_locations(0, 12)
+    if !@diag && @game_thread
+      @diag = true
+      log("sampler: main #{MAIN.inspect[0, 60]}, game #{(@game_thread || MAIN).inspect[0, 60]}, " +
+          "sampler #{::Thread.current.inspect[0, 60]}, first sample #{(locs || []).first(3).map(&:to_s).join(' < ')[0, 300]}")
+    end
+    return if same
     @samples[sample_key(locs)] += 1
     @nsamples += 1
+  end
+
+  def self.game_thread=(t)
+    @game_thread = t unless @game_thread.equal?(t)
   end
 
   def self.sample_report(fps)
