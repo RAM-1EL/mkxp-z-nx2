@@ -74,6 +74,26 @@ module NXCompat
     end
   end
 
+  # MGC's H-Mode7 (maps tagged [HM7] drawn in perspective) needs a native
+  # library the Switch doesn't have. Pokemon Insurgence 2.0.3 asks it
+  # (HM7.available?) and raised HM7::Error on its first [HM7] map, which
+  # every new game passes through (the Soar map over Torren). Without the
+  # library, such maps stay ordinary flat maps: Game_System#hm7 is kept
+  # false, as on a map without the tag.
+  def self.fix_hm7(mod)
+    @n += 1
+    orig = :"nx_compat_hm7_set_#{@n}"
+    mod.send(:alias_method, orig, :hm7=)
+    mod.send(:define_method, :hm7=) do |v|
+      if v && defined?(::HM7) && ::HM7.respond_to?(:available?) && !(::HM7.available? rescue false)
+        NXCompat.log("H-Mode7 map shown flat (no native H-Mode7 library)") unless NXCompat.instance_variable_get(:@hm7_logged)
+        NXCompat.instance_variable_set(:@hm7_logged, true)
+        v = false
+      end
+      send(orig, v)
+    end
+  end
+
   # Games for Ruby 1.8 add `alias getbyte []`, `alias setbyte []=` and
   # `alias bytesize size` to String (Xenoverse does, three times), as 1.8 had
   # no getbyte and its String#[] returned a byte. In Ruby 3, [] returns a
@@ -89,6 +109,7 @@ module NXCompat
     ["StringInput", :getc] => method(:fix_getc),
     ["StringInput", :read] => ->(mod) { fix_string_input(mod) },
     ["Game_Event", :switchIsOn?] => ->(mod) { fix_script_switches(mod) },
+    ["Game_System", :hm7=] => ->(mod) { fix_hm7(mod) },
     ["Window_TextEntry_Keyboard", :update] => ->(mod) { fix_text_entry(mod) },
     ["Object", :map_alt_sprite_letters_for_pokemon] => ->(mod) { fix_alt_sprites(mod) },
     ["String", :getbyte] => ->(mod) { fix_string(mod, :getbyte) },
