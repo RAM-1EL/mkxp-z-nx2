@@ -425,9 +425,16 @@ module NXTrace
     @perf_n += 1
     d = after - (@perf_prev || before)
     @perf_worst = d if d > @perf_worst
+    # Where frame time goes: the game's Ruby code between two updates
+    # (logic), and Graphics.update itself (draw, then the frame limiter's
+    # wait and the buffer swap, from NX2.frame_stats).
+    @perf_logic = (@perf_logic || 0.0) + (before - (@perf_prev || before))
+    @perf_upd = (@perf_upd || 0.0) + (after - before)
     @perf_prev = after
     span = after - @perf_t0
     return if span < PERF_WINDOW
+    perf_split
+    sample_report(@perf_n / span)
     mem = (NX2.memory rescue nil)
     mb = mem ? format(" mem %.1f/%.1f MB", mem[0] / 1048576.0, mem[1] / 1048576.0) : ""
     gc = GC.count
@@ -444,6 +451,79 @@ module NXTrace
   rescue Exception => e
     log("perf failed: #{e.class}")
     @perf_t0 = nil
+  end
+end
+
+# Per 10 s window: average ms per frame in the game's logic, in drawing,
+# in the frame limiter's wait and in the swap. Logic high: the game's Ruby
+# code is the limit (see the "hot:" line); draw or swap high: the GPU.
+module NXTrace
+  @fs_prev = nil
+
+  def self.perf_split
+    n = [@perf_n, 1].max
+    fs = (NX2.frame_stats rescue nil)
+    wait = swap = 0.0
+    if fs && @fs_prev
+      wait = (fs[0] - @fs_prev[0]) / 1000.0 / n
+      swap = (fs[1] - @fs_prev[1]) / 1000.0 / n
+    end
+    @fs_prev = fs
+    upd = (@perf_upd || 0.0) * 1000 / n
+    log(format("  per frame: logic %.1f ms, draw %.1f ms, wait %.1f ms, swap %.1f ms",
+               (@perf_logic || 0.0) * 1000 / n, [upd - wait - swap, 0].max, wait, swap))
+    @perf_logic = 0.0
+    @perf_upd = 0.0
+  rescue Exception => e
+    log("perf split failed: #{e.class}")
+  end
+end
+
+# A sampling profiler for slow places: a thread looks at where the main
+# thread is every 10 ms (as often as Ruby lets it run) and, when a 10 s
+# window ran under 90% of the game's frame rate, the game script lines met
+# most often are logged as "hot: 34% 101:PField_Field:320 in update, ...".
+module NXTrace
+  @samples = Hash.new(0)
+  @nsamples = 0
+  MAIN = ::Thread.current
+
+  def self.sample_key(locs)
+    return "?" unless locs
+    game = locs.find { |l| (p = l.path.to_s) !~ /\A(sdmc:|<internal|\/)/ && !p.end_with?(".rb") }
+    l = game || locs[0]
+    return "?" unless l
+    "#{l.path}:#{l.lineno} in #{l.label}" + (game && game != locs[0] ? " (#{locs[0].label})" : "")
+  end
+
+  def self.sample_once
+    locs = MAIN.backtrace_locations(0, 12)
+    @samples[sample_key(locs)] += 1
+    @nsamples += 1
+  end
+
+  def self.sample_report(fps)
+    target = (Graphics.frame_rate rescue 60).to_f
+    if @nsamples >= 10 && fps < target * 0.9
+      top = @samples.sort_by { |_, c| -c }.first(8)
+      log("  hot (#{@nsamples} samples): " +
+          top.map { |k, c| "#{(c * 100.0 / @nsamples).round}% #{k}" }.join(", ")[0, 900])
+    end
+    @samples.clear
+    @nsamples = 0
+  rescue Exception => e
+    log("hot failed: #{e.class}")
+  end
+
+  begin
+    @sampler = ::Thread.new do
+      loop do
+        sleep 0.01
+        sample_once rescue nil
+      end
+    end
+  rescue Exception => e
+    log("sampler failed: #{e.class}")
   end
 end
 
