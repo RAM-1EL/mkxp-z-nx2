@@ -162,7 +162,13 @@ w32 = Hash.new(0)
 all.scan(/Win32API\.new\(\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']/) { |d, f| w32["#{d.downcase.sub(/\.dll\z/, '')}:#{f}"] += 1 }
 risks << "Win32API (#{w32.size} fonctions, répondues 0) : #{w32.keys.first(12).join(', ')}#{w32.size > 12 ? '…' : ''}" unless w32.empty?
 risks << "MiniFFI / DLL directes" if all =~ /MiniFFI|Fiddle|DL::Importer/
-dlls = files.select { |f| f =~ /\.dll\z/i && f !~ /RGSS\d|msvc|vcruntime|libgcc|libstdc|zlib|SDL|openal|mkxp|ruby/i }
+# DLLs beside Game.exe only (installers and updaters bring their own).
+dlls = files.select { |f| f !~ %r{/} && f =~ /\.dll\z/i && f !~ /RGSS\d|msvc|vcruntime|libgcc|libstdc|zlib|SDL|openal|mkxp|ruby/i }
+extra = files.map { |f| f[%r{\A(\.git|REQUIRED_BY_INSTALLER_UPDATER|[^/]*[Uu]pdater[^/]*)/}, 1] }.compact.uniq
+unless extra.empty?
+  mb = (files.select { |f| extra.any? { |e| f.start_with?(e + "/") } }.sum { |f| src.size(f) } / 1048576.0).round
+  risks << "dossiers inutiles sur Switch (#{extra.join(', ')} : #{mb} Mo à ne pas copier)"
+end
 risks << "DLL fournies avec le jeu (fonctions natives absentes sur Switch) : #{dlls.first(8).join(', ')}" unless dlls.empty?
 risks << "souris (pas de souris sur Switch)" if all =~ /GetCursorPos|ScreenToClient|\bMouse\b|Input\.mouse|mouse_x|Mouse_/
 risks << "threads (Thread.new x#{all.scan(/Thread\.new/).size} : émulés par fibres)" if all.include?("Thread.new")
