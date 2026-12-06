@@ -491,7 +491,21 @@ void EventThread::process(RGSSThreadData &rtData)
                         break;
                         
                     case REQUEST_WINRESIZE :
+#ifdef __SWITCH__
+                        /* The window stays the size of the screen: the game's
+                         * Graphics.resize_screen only changes its resolution,
+                         * scaled into the window. Re-send the window size so
+                         * Graphics recomputes that scaling. */
+                        {
+                            int drwW, drwH;
+                            SDL_GetWindowSize(win, &winW, &winH);
+                            SDL_GL_GetDrawableSize(win, &drwW, &drwH);
+                            windowSizeMsg.post(Vec2i(winW, winH));
+                            drawableSizeMsg.post(Vec2i(drwW, drwH));
+                        }
+#else
                         SDL_SetWindowSize(win, event.window.data1, event.window.data2);
+#endif
                         rtData.rqWindowAdjust.clear();
                         break;
                         
