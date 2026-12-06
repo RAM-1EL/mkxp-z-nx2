@@ -466,10 +466,17 @@ int main(int argc, char *argv[]) {
 #endif
     Uint32 winFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_INPUT_FOCUS | SDL_WINDOW_ALLOW_HIGHDPI;
 
+#ifdef __SWITCH__
+    /* As the libretro frontend: a fixed full-screen window. Resizable and
+     * "desktop" full screen gave a surface smaller than the size mkxp-z
+     * scaled for (the picture was cut and shifted). */
+    winFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN;
+#else
     if (conf.winResizable)
       winFlags |= SDL_WINDOW_RESIZABLE;
     if (conf.fullscreen)
       winFlags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+#endif
     
 #ifdef GLES2_HEADER
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
@@ -587,6 +594,9 @@ int main(int argc, char *argv[]) {
     
     SDL_GL_GetDrawableSize(win, &drwW, &drwH);
     rtData.drawableSizeMsg.post(Vec2i(drwW, drwH));
+#ifdef __SWITCH__
+    fprintf(stderr, "[nx] window %dx%d, drawable %dx%d\n", winW, winH, drwW, drwH);
+#endif
 
     /* Load and post key bindings */
     rtData.bindingUpdateMsg.post(loadBindings(conf));

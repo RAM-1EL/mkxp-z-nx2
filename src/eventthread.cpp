@@ -708,6 +708,12 @@ void EventThread::resetInputStates()
 
 void EventThread::setFullscreen(SDL_Window *win, bool mode)
 {
+#ifdef __SWITCH__
+    /* Always full screen on the console */
+    (void)win;
+    fullscreen = true;
+    return;
+#endif
     SDL_SetWindowFullscreen
     (win, mode ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
     fullscreen = mode;
