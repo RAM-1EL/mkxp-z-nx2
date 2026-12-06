@@ -43,10 +43,23 @@ module NXTrace
   rescue Exception
   end
 
+  # Lines are kept in memory and written once per frame (Graphics.update)
+  # or every 64 KB: each write to the SD card costs 2-4 ms, which made the
+  # trace itself the biggest part of a menu opening. A native crash loses
+  # at most the current frame's lines; the detailed mode writes each line.
+  @buf = +""
   def self.log(s)
     t = now
-    $stdout.puts("[trace] f#{Graphics.frame_count rescue '?'}#{t ? format(' t%.3f', t - T0) : ''} #{s}")
+    @buf << "[trace] f#{Graphics.frame_count rescue '?'}#{t ? format(' t%.3f', t - T0) : ''} #{s}\n"
+    flush if @buf.bytesize > 65536 || detail?
+  rescue Exception
+  end
+
+  def self.flush
+    return if @buf.empty?
+    $stdout.write(@buf)
     $stdout.flush
+    @buf.clear
   rescue Exception
   end
 
@@ -141,8 +154,12 @@ class Bitmap
 
   alias_method :nx_trace_initialize, :initialize
   def initialize(*a)
-    info = a[0].is_a?(String) ? " " + NXTrace.file_info(a[0]) : ""
-    NXTrace.log("Bitmap.new(#{NXTrace.args(a)})" + info)
+    # Empty bitmaps (window frames, text) are counted, not logged.
+    if a[0].is_a?(String)
+      NXTrace.log("Bitmap.new(#{NXTrace.args(a)}) " + NXTrace.file_info(a[0]))
+    elsif NXTrace.detail?
+      NXTrace.log("Bitmap.new(#{NXTrace.args(a)})")
+    end
     NXTrace.maybe_detail(a[0])
     t = Process.clock_gettime(Process::CLOCK_MONOTONIC) rescue nil
     r = nx_trace_initialize(*a)
@@ -184,6 +201,7 @@ module Graphics
       @nx_trace_gc = GC.count
       @nx_trace_gct = (GC.stat(:time) rescue 0)
       NXTrace.perf_frame(now, @nx_trace_last)
+      NXTrace.flush
       r
     end
   end
@@ -197,6 +215,7 @@ module Kernel
     alias_method orig, m
     define_method(m) do |*a|
       NXTrace.log("#{m}(#{NXTrace.args(a)}) called from " + (::Thread.current.backtrace || [])[1, 6].to_a.join(" < ")[0, 500])
+      NXTrace.flush
       send(orig, *a)
     end
     private m
@@ -335,12 +354,16 @@ module Process
       alias_method orig, m
       define_method(m) do |*a|
         NXTrace.log("Process.#{m}(#{NXTrace.args(a)}) called from " + (::Thread.current.backtrace || [])[1, 6].to_a.join(" < ")[0, 500])
+        NXTrace.flush
         send(orig, *a)
       end
     end
   end
 end
-at_exit { NXTrace.log("game ending: #{$!.nil? ? 'no exception' : "#{$!.class}: #{$!.message}"[0, 300]}") }
+at_exit do
+  NXTrace.log("game ending: #{$!.nil? ? 'no exception' : "#{$!.class}: #{$!.message}"[0, 300]}")
+  NXTrace.flush
+end
 
 # Each font name the game asks for, once, and whether the engine has it
 # (missing fonts fall back to the built-in one, or show nothing).
@@ -511,8 +534,41 @@ module NXTrace
     ""
   end
 
+  # Profile mode (an empty file sdmc:/mkxp/profile, with trace on): the
+  # game's own Ruby methods are timed too, and each slow frame lists the 10
+  # that took the most time themselves (callees excluded). It slows the game
+  # (a hook on every Ruby call, and YJIT stops compiling): compare the
+  # methods with each other, not the totals with a normal run.
+  @rprof = Hash.new(0.0)
+  @rstack = []
+  def self.start_ruby_profile
+    clock = Process::CLOCK_MONOTONIC
+    stack = @rstack
+    acc = @rprof
+    @rprof_tp = TracePoint.new(:call, :return) do |tp|
+      t = Process.clock_gettime(clock)
+      if tp.event == :call
+        stack << [t, 0.0]
+      elsif (top = stack.pop)
+        total = t - top[0]
+        cls = tp.defined_class
+        cls = cls.attached_object if cls.respond_to?(:singleton_class?) && cls.singleton_class? rescue cls
+        acc["#{(cls.name rescue nil) || '?'}##{tp.method_id}"] += total - top[1]
+        stack.last[1] += total if stack.last
+      end
+    end
+    @rprof_tp.enable
+    log("ruby profile on (slower, YJIT off for traced code)")
+  rescue Exception => e
+    log("ruby profile failed: #{e.class} #{e.message}")
+  end
+
   def self.prof_report(frame_ms)
     pool = pool_delta
+    unless @rprof.empty?
+      top = @rprof.sort_by { |_, v| -v }.first(10)
+      log("  ruby: " + top.map { |k, v| "#{k} #{(v * 1000).round} ms" }.join(", "))
+    end
     top = @prof.sort_by { |_, v| -v[1] }.first(8)
     total = @prof.sum { |_, v| v[1] } * 1000
     parts = top.map { |k, v| "#{k} #{v[0]}x #{(v[1] * 1000).round} ms" }
@@ -523,6 +579,7 @@ module NXTrace
   def self.prof_reset
     pool_delta if @prof.any? { |k, _| k.start_with?("Bitmap") }
     @prof.clear
+    @rprof.clear
   end
 
   def self.prof_wrap(cls, names, singleton = false)
@@ -570,3 +627,4 @@ module GC
     end
   end
 end
+NXTrace.start_ruby_profile if (File.exist?("sdmc:/mkxp/profile") rescue false)

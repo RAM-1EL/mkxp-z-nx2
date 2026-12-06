@@ -168,9 +168,9 @@ def main():
         if k:
             kbd = int(k.group(1))
             continue
-        d = re.search(r"\] f\d+(?: t[\d.]+)?\s+(in|gc): (.*)$", l)
+        d = re.search(r"\] f\d+(?: t[\d.]+)?\s+(in|gc|ruby): (.*)$", l)
         if d and last_slow is not None:
-            last_slow[4] += f"\n            {'détail' if d.group(1) == 'in' else 'GC'} : {short(d.group(2), 400)}"
+            last_slow[4] += f"\n            {dict(gc='GC', ruby='Ruby')[d.group(1)] if d.group(1) != 'in' else 'détail'} : {short(d.group(2), 400)}"
             continue
         m = re.search(r"\] f(\d+)(?: t([\d.]+))? slow: (\d+) ms between updates, from (.*) to (.*)$", l)
         if not m:
