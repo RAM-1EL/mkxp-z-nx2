@@ -53,6 +53,27 @@ module NXCompat
     end
   end
 
+  # Pokemon Essentials' script switches ("s:onEvent?", "s:tsOff?(\"A\")",
+  # "s:Time.now.hour<6||..." in the switch names): Game_Event#switchIsOn?
+  # compiled them with eval at every event refresh. In Pokemon Uranium's
+  # Moki Town, ~90 evals a second took the frame rate from 60 to ~35 (the
+  # game's logic went from 5 to 19 ms a frame). Each one is compiled once,
+  # inside the class (constants as before), and run on the event.
+  SCRIPT_SWITCHES = {}
+
+  def self.fix_script_switches(mod)
+    @n += 1
+    orig = :"nx_compat_switchIsOn_#{@n}"
+    mod.send(:alias_method, orig, :switchIsOn?)
+    mod.send(:define_method, :switchIsOn?) do |id|
+      name = ($data_system.switches[id] rescue nil)
+      return send(orig, id) unless name.is_a?(String) && name.start_with?("s:")
+      code = name[2..]
+      fn = SCRIPT_SWITCHES[code] ||= mod.class_eval("lambda { #{code}\n}", "(switch #{id})")
+      instance_exec(&fn)
+    end
+  end
+
   # Games for Ruby 1.8 add `alias getbyte []`, `alias setbyte []=` and
   # `alias bytesize size` to String (Xenoverse does, three times), as 1.8 had
   # no getbyte and its String#[] returned a byte. In Ruby 3, [] returns a
@@ -67,6 +88,7 @@ module NXCompat
   FIXES = {
     ["StringInput", :getc] => method(:fix_getc),
     ["StringInput", :read] => ->(mod) { fix_string_input(mod) },
+    ["Game_Event", :switchIsOn?] => ->(mod) { fix_script_switches(mod) },
     ["Window_TextEntry_Keyboard", :update] => ->(mod) { fix_text_entry(mod) },
     ["Object", :map_alt_sprite_letters_for_pokemon] => ->(mod) { fix_alt_sprites(mod) },
     ["String", :getbyte] => ->(mod) { fix_string(mod, :getbyte) },
