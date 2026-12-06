@@ -56,8 +56,11 @@ RbData::RbData() {
 
 RbData::~RbData() {}
 
-/* Indexed with Exception::Type */
+/* Indexed with Exception::Type, which starts with Ok (added for the libretro
+ * core): without this entry every type was raised as the next one (Reset as
+ * Errno::ENOENT, so F12 ended Xenoverse; NoFileError as IOError). */
 const RbException excToRbExc[] = {
+    RGSS,        /* Ok (never raised)  */
     RGSS,        /* RGSSError          */
     Reset,       /* Reset/RGSSReset */
     ErrnoENOENT, /* NoFileError        */
@@ -69,6 +72,9 @@ const RbException excToRbExc[] = {
     SDL,    /* SDLError    */
     MKXP    /* MKXPError   */
 };
+
+static_assert(sizeof(excToRbExc) / sizeof(excToRbExc[0]) == Exception::MKXPError + 1,
+              "excToRbExc must follow Exception::Type");
 
 void raiseRbExc(Exception *exc) {
   VALUE str = rb_str_new2(exc->msg.c_str());
