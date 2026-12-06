@@ -320,7 +320,18 @@ int main(int argc, char *argv[]) {
         SDL_Quit();
         return 0;
       }
-      int pick = nxPickGame(argv[0], names, count);
+      /* F12 relaunch (nx2_restart): straight into that game */
+      int pick = -1;
+      if (const char *again = nx2_launch_arg(argc, argv))
+        for (size_t i = 0; i < count; i++)
+          if (!strcmp(names[i], again))
+            pick = (int)i;
+      if (pick < 0)
+        pick = nxPickGame(argv[0], names, count);
+      else
+        fprintf(stderr, "[nx2] relaunched into %s\n", names[pick]);
+      if (pick >= 0)
+        nx2_set_launch(argv[0], names[pick]);
       int rc = pick >= 0 ? nx_game_open(argv[0], names[pick], dataDir, sizeof(dataDir)) : -1;
       if (pick >= 0) {
         fprintf(stderr, "[nx] game: %s\n", names[pick]);

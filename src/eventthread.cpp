@@ -593,6 +593,19 @@ void EventThread::process(RGSSThreadData &rtData)
                     
                     if (resetting)
                         break;
+#ifdef __SWITCH__
+                    /* As Game.exe on Windows for Essentials games: start
+                     * again in the same game (nx2_sd.h); in-process reset
+                     * only when hbloader cannot. */
+                    if (nx2_restart() == 0) {
+                        resetting = true;
+                        SDL_Event q;
+                        SDL_zero(q);
+                        q.type = SDL_QUIT;
+                        SDL_PushEvent(&q);
+                        break;
+                    }
+#endif
                     
                     resetting = true;
                     rtData.rqResetFinish.clear();

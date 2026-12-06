@@ -11,6 +11,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <switch.h>
 
 #define OLD_ROOT NX2_ROOT "/native"
 
@@ -432,4 +433,38 @@ int nx2_keymap_save(const char *button, const char *key)
 	map_set(button, value ? value : "none");
 	fprintf(stderr, "[nx2] saved [%s] %s = %s\n", sec, button, value ? value : "(removed)");
 	return 0;
+}
+
+/* ------------------------------------------------------------- restart -- */
+
+static char launch_nro[512], launch_entry[256];
+
+void nx2_set_launch(const char *nro, const char *entry)
+{
+	snprintf(launch_nro, sizeof(launch_nro), "%s", nro ? nro : "");
+	snprintf(launch_entry, sizeof(launch_entry), "%s", entry ? entry : "");
+}
+
+int nx2_restart(void)
+{
+	if (!launch_nro[0] || !launch_entry[0] || strchr(launch_entry, '"') || strchr(launch_nro, '"'))
+		return -1;
+	if (!envHasNextLoad()) {
+		fprintf(stderr, "[nx2] restart: hbloader has no next-load\n");
+		return -1;
+	}
+	char args[1024];
+	snprintf(args, sizeof(args), "\"%s\" \"--nx2-game=%s\"", launch_nro, launch_entry);
+	Result rc = envSetNextLoad(launch_nro, args);
+	fprintf(stderr, "[nx2] restart: %s -> rc 0x%x\n", args, rc);
+	return R_SUCCEEDED(rc) ? 0 : -1;
+}
+
+const char *nx2_launch_arg(int argc, char **argv)
+{
+	static const char pre[] = "--nx2-game=";
+	for (int i = 1; i < argc; i++)
+		if (argv[i] && !strncmp(argv[i], pre, sizeof(pre) - 1) && argv[i][sizeof(pre) - 1])
+			return argv[i] + sizeof(pre) - 1;
+	return NULL;
 }

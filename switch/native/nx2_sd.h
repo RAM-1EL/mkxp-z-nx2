@@ -54,6 +54,16 @@ const char *nx2_game(void);
  * [keys] is removed with "BUTTON = none". 0 on success. */
 int nx2_keymap_save(const char *button, const char *key);
 
+/* F12: Essentials games restart the whole program on F12 (208_Additional.rb
+ * "F12 soft-resetting fix": Thread.new { system("Game") }; exit), so NX2
+ * relaunches itself straight into the same game. nx2_set_launch records the
+ * NRO path and the games/ entry; nx2_restart asks hbloader to start the NRO
+ * again with --nx2-game=<entry> (0) or fails when it cannot (-1). */
+void nx2_set_launch(const char *nro, const char *entry);
+int nx2_restart(void);
+/* The --nx2-game=<entry> argument, or NULL. */
+const char *nx2_launch_arg(int argc, char **argv);
+
 #ifdef __cplusplus
 }
 #endif
