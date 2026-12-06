@@ -56,3 +56,64 @@ int nx2_mem_info(unsigned long long *used, unsigned long long *total)
 	*total = t;
 	return 0;
 }
+
+/* Threads created without a core (SDL's, through pthread) all run on the
+ * process's default core and never move: the event loop, the game thread
+ * (Ruby and rendering) and SDL's audio thread (OpenAL mixes there) shared
+ * one core, and sound crackled when the game was busy (battles). The game
+ * thread and the audio thread now get their own cores when the process may
+ * use them ("[nx] ... thread: core N" in mkxp-err.log). */
+static int nx_default_core = -1;
+
+static int nx_pick_core(int avoid1, int avoid2)
+{
+    u64 mask = 0;
+    if (R_FAILED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)))
+        return -1;
+    for (int c = 0; c < 4; c++)
+        if ((mask >> c & 1) && c != avoid1 && c != avoid2)
+            return c;
+    return -1;
+}
+
+static int nx_rgss_core = -1;
+
+static void nx_move_thread(const char *what, int core)
+{
+    u64 mask = 0;
+    svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+    int was = (int)svcGetCurrentProcessorNumber();
+    if (core < 0) {
+        fprintf(stderr, "[nx] %s thread: stays on core %d (allowed cores 0x%llx)\n", what, was,
+                (unsigned long long)mask);
+        return;
+    }
+    Result rc = svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+    fprintf(stderr, "[nx] %s thread: core %d (was %d, allowed cores 0x%llx), rc 0x%x\n", what, core, was,
+            (unsigned long long)mask, rc);
+}
+
+/* Called at the start of the game thread (main.cpp). */
+void nx2_rgss_thread_core(void)
+{
+    nx_default_core = (int)svcGetCurrentProcessorNumber();
+    nx_rgss_core = nx_pick_core(nx_default_core, -1);
+    nx_move_thread("game", nx_rgss_core);
+}
+
+/* SDL_SetThreadPriority ends here: SDL's audio thread raises its own
+ * priority when it starts, so that is where it is moved. */
+Result __real_svcSetThreadPriority(Handle handle, u32 priority);
+Result __wrap_svcSetThreadPriority(Handle handle, u32 priority)
+{
+    Result rc = __real_svcSetThreadPriority(handle, priority);
+    if (handle == CUR_THREAD_HANDLE && nx_default_core >= 0) {
+        char what[48];
+        snprintf(what, sizeof what, "SDL priority %u", (unsigned)priority);
+        int core = nx_pick_core(nx_default_core, nx_rgss_core);
+        if (core < 0)
+            core = nx_default_core;
+        nx_move_thread(what, core);
+    }
+    return rc;
+}

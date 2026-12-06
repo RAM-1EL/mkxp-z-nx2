@@ -87,34 +87,42 @@ module NXCompat
 
   # Infinite Fusion reads its 6.6 MB sprite credits CSV (250,000 lines)
   # again on every call of map_alt_sprite_letters_for_pokemon, ~1 s on the
-  # Switch at each map change. Same answers from an index of the file, built
-  # once and rebuilt if its size or date changes. The first call is checked
+  # Switch at each map change. Same answers from a search of the file kept
+  # in memory (~4 ms on a PC). The first call is checked
   # against the game's own method; any difference puts the game's back.
   module AltSprites
-    @index = nil
+    @data = nil
     @stamp = nil
 
-    def self.index(path)
+    # The whole file in memory (6.6 MB), read again if its size or date
+    # changes. Parsing it into an index cost ~1 s on a PC, ~10 s here.
+    def self.data(path)
       stamp = [File.size(path), File.mtime(path)]
-      return @index if @index && stamp == @stamp
-      idx = {}
-      File.foreach(path) do |line|
-        row = line.strip.split(",")
-        name = row[0]
-        next unless name
-        base = name.sub(/[a-zA-Z]+\z/, "")
-        (idx[base] ||= []) << [name[base.length..-1], row[2]]
-      end
+      return @data if @data && stamp == @stamp
       @stamp = stamp
-      @index = idx
+      @data = File.binread(path)
     end
 
     # nil: let the game's method answer (names ending in a letter or empty).
+    # Only the lines starting with the name, then letters, then a comma or
+    # the line end are looked at, with the game's own parsing.
     def self.lookup(name)
       return nil unless name.is_a?(String) && name =~ /[^a-zA-Z]\z/
       path = ::Settings::CREDITS_FILE_PATH
+      re = /^#{Regexp.escape(name.b)}[a-zA-Z]*(?:,|\r?$)[^\n]*/n
       ret = {}
-      (index(path)[name] || []).each { |suffix, v| ret[suffix] = v }
+      data(path).scan(re) do |line|
+        row = line.force_encoding(Encoding::UTF_8).strip.split(",")
+        sprite_name = row[0]
+        next unless sprite_name&.start_with?(name)
+        suffix = sprite_name[name.length..-1] || ""
+        if suffix.empty?
+          ret[""] = row[2]
+          next
+        end
+        next unless suffix.match?(/\A[a-zA-Z]+\z/)
+        ret[suffix] = row[2]
+      end
       ret
     end
   end

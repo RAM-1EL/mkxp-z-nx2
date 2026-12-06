@@ -139,6 +139,10 @@ extern "C" unsigned char nx_compat_rb[], nx_trace_rb[], nx_keys_rb[], win32_wrap
 extern "C" unsigned int nx_compat_rb_len, nx_trace_rb_len, nx_keys_rb_len, win32_wrap_rb_len, kgl2_wrap_rb_len;
 #endif
 
+#ifdef __SWITCH__
+extern "C" void nx2_rgss_thread_core(void);
+#endif
+
 int rgssThreadFun(void *userdata) {
   RGSSThreadData *threadData = static_cast<RGSSThreadData *>(userdata);
 
@@ -149,6 +153,7 @@ int rgssThreadFun(void *userdata) {
     void *tp = __aarch64_read_tp();
     __asm__ volatile("msr tpidr_el0, %0" ::"r"(tp));
   }
+  nx2_rgss_thread_core();
 #endif
 
 #ifdef MKXPZ_INIT_GL_LATER
