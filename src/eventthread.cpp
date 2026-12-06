@@ -61,6 +61,100 @@ typedef void (ALC_APIENTRY *LPALCDEVICERESUMESOFT) (ALCdevice *device);
 AL_FUN(DevicePause, LPALCDEVICEPAUSESOFT) \
 AL_FUN(DeviceResume, LPALCDEVICERESUMESOFT)
 
+#ifdef __SWITCH__
+/* mkxp-z NX2: config.ini's button-to-key mapping ([keys], nx2_sd.c) and the
+ * button that opens the key menu (switch/nx_keys.rb). A mapped button drives
+ * the keyboard key instead of the controller button. */
+#include <atomic>
+#include <strings.h>
+#include "nx2_sd.h"
+
+struct NxBind { bool axis; int idx; SDL_Scancode sc; bool down; };
+static NxBind nxBinds[32];
+static size_t nxBindCount;
+static NxBind nxMenu = { false, -1, SDL_SCANCODE_UNKNOWN, false };
+static std::atomic<int> nxMenuRequests(0);
+
+static bool nxButtonFromName(const char *n, bool &axis, int &idx)
+{
+    static const struct { const char *name; bool axis; int idx; } tab[] = {
+        { "A", false, SDL_CONTROLLER_BUTTON_A }, { "B", false, SDL_CONTROLLER_BUTTON_B },
+        { "X", false, SDL_CONTROLLER_BUTTON_X }, { "Y", false, SDL_CONTROLLER_BUTTON_Y },
+        { "L", false, SDL_CONTROLLER_BUTTON_LEFTSHOULDER },
+        { "R", false, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER },
+        { "ZL", true, SDL_CONTROLLER_AXIS_TRIGGERLEFT },
+        { "ZR", true, SDL_CONTROLLER_AXIS_TRIGGERRIGHT },
+        { "PLUS", false, SDL_CONTROLLER_BUTTON_START },
+        { "MINUS", false, SDL_CONTROLLER_BUTTON_BACK },
+        { "LSTICK", false, SDL_CONTROLLER_BUTTON_LEFTSTICK },
+        { "RSTICK", false, SDL_CONTROLLER_BUTTON_RIGHTSTICK },
+        { "UP", false, SDL_CONTROLLER_BUTTON_DPAD_UP },
+        { "DOWN", false, SDL_CONTROLLER_BUTTON_DPAD_DOWN },
+        { "LEFT", false, SDL_CONTROLLER_BUTTON_DPAD_LEFT },
+        { "RIGHT", false, SDL_CONTROLLER_BUTTON_DPAD_RIGHT },
+    };
+    for (size_t i = 0; i < sizeof tab / sizeof tab[0]; i++)
+        if (!strcasecmp(n, tab[i].name)) {
+            axis = tab[i].axis;
+            idx = tab[i].idx;
+            return true;
+        }
+    return false;
+}
+
+static void nxBindsInit()
+{
+    const char *menu = nx2_options()->menu;
+    if (menu[0] && !nxButtonFromName(menu, nxMenu.axis, nxMenu.idx))
+        Debug() << "[nx2] unknown menu button" << menu;
+    for (size_t i = 0; i < nx2_keymap_count() && nxBindCount < 32; i++) {
+        NxBind b = { false, -1, SDL_SCANCODE_UNKNOWN, false };
+        const char *btn = nx2_keymap_button(i), *key = nx2_keymap_key(i);
+        if (!nxButtonFromName(btn, b.axis, b.idx)) {
+            Debug() << "[nx2] unknown button" << btn;
+            continue;
+        }
+        b.sc = SDL_GetScancodeFromName(key);
+        if (b.sc == SDL_SCANCODE_UNKNOWN) {
+            Debug() << "[nx2] unknown key" << key;
+            continue;
+        }
+        /* The mapping wins over the menu button */
+        if (b.axis == nxMenu.axis && b.idx == nxMenu.idx)
+            nxMenu.idx = -1;
+        nxBinds[nxBindCount++] = b;
+        Debug() << "[nx2]" << btn << "->" << SDL_GetScancodeName(b.sc);
+    }
+}
+
+/* Handles a button or trigger change; true when NX2 took it. */
+static bool nxBindEvent(bool axis, int idx, bool down, uint8_t *keys)
+{
+    for (size_t i = 0; i < nxBindCount; i++) {
+        NxBind &b = nxBinds[i];
+        if (b.axis != axis || b.idx != idx)
+            continue;
+        if (b.down != down) {
+            b.down = down;
+            keys[b.sc] = down;
+        }
+        return true;
+    }
+    if (nxMenu.idx >= 0 && nxMenu.axis == axis && nxMenu.idx == idx) {
+        if (down && !nxMenu.down)
+            nxMenuRequests++;
+        nxMenu.down = down;
+        return true;
+    }
+    return false;
+}
+
+extern "C" int nx2_menu_take(void)
+{
+    return nxMenuRequests.exchange(0) > 0;
+}
+#endif
+
 struct ALCFunctions
 {
 #define AL_FUN(name, type) type name;
@@ -157,6 +251,9 @@ void EventThread::process(RGSSThreadData &rtData)
     UnidirMessage<Vec2i> &drawableSizeMsg = rtData.drawableSizeMsg;
     
     initALCFunctions(rtData.alcDev);
+#ifdef __SWITCH__
+    nxBindsInit();
+#endif
     
     // XXX this function breaks input focus on OSX
 #ifndef __APPLE__
@@ -425,14 +522,28 @@ void EventThread::process(RGSSThreadData &rtData)
                 break;
                 
             case SDL_CONTROLLERBUTTONDOWN:
+#ifdef __SWITCH__
+                if (nxBindEvent(false, event.cbutton.button, true, keyStates))
+                    break;
+#endif
                 controllerState.buttons[event.cbutton.button] = true;
                 break;
                 
             case SDL_CONTROLLERBUTTONUP:
+#ifdef __SWITCH__
+                if (nxBindEvent(false, event.cbutton.button, false, keyStates))
+                    break;
+#endif
                 controllerState.buttons[event.cbutton.button] = false;
                 break;
                 
             case SDL_CONTROLLERAXISMOTION:
+#ifdef __SWITCH__
+                if ((event.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT ||
+                     event.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) &&
+                    nxBindEvent(true, event.caxis.axis, event.caxis.value > 16384, keyStates))
+                    break;
+#endif
                 controllerState.axes[event.caxis.axis] = event.caxis.value;
                 break;
                 

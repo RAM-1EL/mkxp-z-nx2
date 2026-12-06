@@ -12,7 +12,7 @@ int nx_gamefs_mount(const char *archive, const char *overlay, const char *argv0)
 int nx_gamefs_mounted(void);
 /* Picks the first game (by name) in sdmc:/mkxp/games: a folder is used as it
  * is, a .mkxpz/.zip is mounted as game:/ with its overlay in
- * sdmc:/mkxp/native/saves/<name>/ (folders without Game.ini are skipped). Writes the folder to run in data_dir. */
+ * sdmc:/mkxp/saves/<name>/ (folders without Game.ini are skipped). Writes the folder to run in data_dir. */
 int nx_game_select(const char *argv0, char *data_dir, size_t n);
 /* The playable entries of sdmc:/mkxp/games (folders with Game.ini, .mkxpz,
  * .zip), sorted, each malloc'd; returns their count (at most max). */

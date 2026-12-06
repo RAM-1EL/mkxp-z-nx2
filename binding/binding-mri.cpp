@@ -162,6 +162,48 @@ json5pp::value rb2json(VALUE v);
 
 RB_METHOD(mkxpParseCSV);
 
+#ifdef __SWITCH__
+/* NX2 module, for switch/nx_keys.rb (the key menu). */
+#include <SDL_events.h>
+#include <SDL_timer.h>
+extern "C" int nx2_menu_take(void);
+
+static Uint32 nx2KeyUp(Uint32, void *sc)
+{
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_KEYUP;
+    e.key.state = SDL_RELEASED;
+    e.key.keysym.scancode = (SDL_Scancode)(intptr_t)sc;
+    e.key.keysym.sym = SDL_GetKeyFromScancode(e.key.keysym.scancode);
+    SDL_PushEvent(&e);
+    return 0;
+}
+
+static VALUE nx2MenuRequested(VALUE)
+{
+    return nx2_menu_take() ? Qtrue : Qfalse;
+}
+
+/* Presses a key (SDL name: "F8", "Escape"...) for 150 ms, long enough for
+ * a few Input.update. */
+static VALUE nx2PressKey(VALUE, VALUE name)
+{
+    SDL_Scancode sc = SDL_GetScancodeFromName(StringValueCStr(name));
+    if (sc == SDL_SCANCODE_UNKNOWN)
+        return Qfalse;
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_KEYDOWN;
+    e.key.state = SDL_PRESSED;
+    e.key.keysym.scancode = sc;
+    e.key.keysym.sym = SDL_GetKeyFromScancode(sc);
+    SDL_PushEvent(&e);
+    SDL_AddTimer(150, nx2KeyUp, (void *)(intptr_t)sc);
+    return Qtrue;
+}
+#endif
+
 static void mriBindingInit() {
     tableBindingInit();
     etcBindingInit();
@@ -200,6 +242,11 @@ static void mriBindingInit() {
         "  end\n"
         "  alias Call call\n"
         "end\n");
+    {
+        VALUE nx2 = rb_define_module("NX2");
+        rb_define_module_function(nx2, "menu_requested?", RUBY_METHOD_FUNC(nx2MenuRequested), 0);
+        rb_define_module_function(nx2, "press_key", RUBY_METHOD_FUNC(nx2PressKey), 1);
+    }
 #endif
     
 #ifdef MKXPZ_STEAM
@@ -1217,34 +1264,18 @@ static void showExc(VALUE exc, const BacktraceData &btData) {
 
 #ifdef __SWITCH__
 extern "C" void nx_mark(const char *what);
+#include "nx2_sd.h"
 #endif
 
 /* ruby_options with writable copies of the arguments and a NULL at the end,
- * as a real argv. On Switch, GC can be held off during it with an empty
- * sdmc:/mkxp/native/gcoff file (diagnostics). */
+ * as a real argv. */
 static void *nx_ruby_options(std::vector<const char *> &args) {
     static std::vector<char *> argv;
     argv.clear();
     for (const char *a : args)
         argv.push_back(strdup(a));
     argv.push_back(nullptr);
-#ifdef __SWITCH__
-    bool gcoff = false;
-    if (FILE *f = fopen("sdmc:/mkxp/native/gcoff", "rb")) {
-        fclose(f);
-        gcoff = true;
-        nx_mark("GC off during ruby_options (gcoff file)");
-        rb_gc_disable();
-    }
-#endif
-    void *node = ruby_options((int)args.size(), argv.data());
-#ifdef __SWITCH__
-    if (gcoff)
-        rb_gc_enable();
-    std::string m = "GC runs after ruby_options: " + std::to_string(rb_gc_count());
-    nx_mark(m.c_str());
-#endif
-    return node;
+    return ruby_options((int)args.size(), argv.data());
 }
 
 static void mriBindingExecute() {
@@ -1277,15 +1308,10 @@ static void mriBindingExecute() {
     rubyArgsC.push_back("-e ");
     void *node;
 #ifdef __SWITCH__
-    {
-        std::string m = "GC runs before ruby_options: " + std::to_string(rb_gc_count());
-        nx_mark(m.c_str());
-    }
-    /* sdmc:/mkxp/native/noyjit turns YJIT off without a rebuild. */
-    if (FILE *f = fopen("sdmc:/mkxp/native/noyjit", "rb")) {
-        fclose(f);
+    /* yjit = off in config.ini turns YJIT off. */
+    if (!nx2_options()->yjit) {
         conf.yjit.enabled = false;
-        nx_mark("YJIT off (noyjit file)");
+        nx_mark("YJIT off (config.ini)");
     }
 #endif
     if (conf.jit.enabled) {
@@ -1410,11 +1436,10 @@ static void mriBindingExecute() {
     mriBindingInit();
 #ifdef __SWITCH__
     nx_mark("binding init done, running scripts");
-    /* With the trace file (sdmc:/mkxp/native/trace): each script Ruby
-     * compiles (the game's eval'd files included) goes to mkxp-err.log, to
-     * place native crashes; YJIT's state with it. */
-    if (FILE *tf = fopen("sdmc:/mkxp/native/trace", "rb")) {
-    fclose(tf);
+    /* With trace = on (config.ini): each script Ruby compiles (the game's
+     * eval'd files included) goes to mkxp-err.log, to place native crashes;
+     * YJIT's state with it. */
+    if (nx2_options()->trace) {
     rb_eval_string(
         "$nx_tp_compiled = TracePoint.new(:script_compiled) { |tp|\n"
         "  begin\n"

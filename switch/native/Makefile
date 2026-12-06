@@ -21,7 +21,7 @@ BUILD		:=	build
 ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
 LDFLAGS	=	-specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map -Wl,--gc-sections \
 		-Wl,--wrap=open -Wl,--wrap=read -Wl,--wrap=lseek -Wl,--wrap=close
-GLUE	:=	$(BUILD)/nx_glue.o $(BUILD)/nx_gamefs.o $(BUILD)/iobuf.o $(BUILD)/nx_preload_rb.o
+GLUE	:=	$(BUILD)/nx_glue.o $(BUILD)/nx_gamefs.o $(BUILD)/nx2_sd.o $(BUILD)/iobuf.o $(BUILD)/nx_preload_rb.o
 GLUE_CFLAGS	:=	-g -O2 -Wall $(ARCH) -D__SWITCH__ -I$(LIBNX)/include -I$(TOPDIR)/../../subprojects/libretro-common/include \
 		-I$(TOPDIR)/../../subprojects/physfs/src -I$(TOPDIR)/..
 
@@ -49,10 +49,10 @@ $(BUILD)/%.o: %.c | $(BUILD)
 	$(CC) $(GLUE_CFLAGS) -c $< -o $@
 
 # Preload scripts as C data: nx_compat.rb (Ruby 1.8 fixes, shared with the
-# libretro build) and the two the libretro core enables by default.
+# libretro build), nx_keys.rb (the key menu) and the two the libretro core enables by default.
 PRELOAD_DIR	:=	$(TOPDIR)/../../scripts/preload
-$(BUILD)/nx_preload_rb.c: Makefile ../nx_compat.rb ../nx_trace.rb $(PRELOAD_DIR)/win32_wrap.rb $(PRELOAD_DIR)/kgl2_wrap.rb | $(BUILD)
-	(cd .. && xxd -i nx_compat.rb && xxd -i nx_trace.rb; cd $(PRELOAD_DIR) && xxd -i win32_wrap.rb && xxd -i kgl2_wrap.rb) > $(abspath $@)
+$(BUILD)/nx_preload_rb.c: Makefile ../nx_compat.rb ../nx_trace.rb ../nx_keys.rb $(PRELOAD_DIR)/win32_wrap.rb $(PRELOAD_DIR)/kgl2_wrap.rb | $(BUILD)
+	(cd .. && xxd -i nx_compat.rb && xxd -i nx_trace.rb && xxd -i nx_keys.rb; cd $(PRELOAD_DIR) && xxd -i win32_wrap.rb && xxd -i kgl2_wrap.rb) > $(abspath $@)
 
 $(BUILD)/nx_preload_rb.o: $(BUILD)/nx_preload_rb.c
 	$(CC) $(GLUE_CFLAGS) -c $< -o $@

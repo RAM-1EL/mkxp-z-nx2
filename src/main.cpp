@@ -37,6 +37,8 @@
 #ifdef __SWITCH__
 #include <sys/stat.h>
 #include "nx_gamefs.h"
+#include "nx2_sd.h"
+#include <strings.h>
 #include "font.h"
 extern "C" void nx_cpu_boost(int on);
 
@@ -131,8 +133,8 @@ static SDL_GLContext initGL(SDL_Window *win, Config &conf,
 extern "C" void *__aarch64_read_tp(void);
 extern "C" void nx_mark(const char *what);
 /* Preload scripts embedded by switch/native/Makefile. */
-extern "C" unsigned char nx_compat_rb[], nx_trace_rb[], win32_wrap_rb[], kgl2_wrap_rb[];
-extern "C" unsigned int nx_compat_rb_len, nx_trace_rb_len, win32_wrap_rb_len, kgl2_wrap_rb_len;
+extern "C" unsigned char nx_compat_rb[], nx_trace_rb[], nx_keys_rb[], win32_wrap_rb[], kgl2_wrap_rb[];
+extern "C" unsigned int nx_compat_rb_len, nx_trace_rb_len, nx_keys_rb_len, win32_wrap_rb_len, kgl2_wrap_rb_len;
 #endif
 
 int rgssThreadFun(void *userdata) {
@@ -250,21 +252,23 @@ static void setupWindowIcon(const Config &conf, SDL_Window *win) {
 
 int main(int argc, char *argv[]) {
 #ifdef __SWITCH__
-    /* Logs go to the SD card (kaiHEN only shows a generic error screen). */
-    mkdir("sdmc:/mkxp", 0777);
-    mkdir("sdmc:/mkxp/native", 0777);
+    /* Logs go to the SD card (kaiHEN only shows a generic error screen),
+     * in sdmc:/mkxp/logs/ (layout: switch/native/nx2_sd.h). */
+    nx2_prepare();
     /* Two files: the SD card's filesystem refuses a second write handle
      * on a file already open for writing. */
-    remove("sdmc:/mkxp/native/mkxp-prev.log");
-    rename("sdmc:/mkxp/native/mkxp.log", "sdmc:/mkxp/native/mkxp-prev.log");
-    remove("sdmc:/mkxp/native/mkxp-err-prev.log");
-    rename("sdmc:/mkxp/native/mkxp-err.log", "sdmc:/mkxp/native/mkxp-err-prev.log");
-    freopen("sdmc:/mkxp/native/mkxp.log", "w", stdout);
-    freopen("sdmc:/mkxp/native/mkxp-err.log", "w", stderr);
+    remove(NX2_LOGS "/mkxp-prev.log");
+    rename(NX2_LOGS "/mkxp.log", NX2_LOGS "/mkxp-prev.log");
+    remove(NX2_LOGS "/mkxp-err-prev.log");
+    rename(NX2_LOGS "/mkxp-err.log", NX2_LOGS "/mkxp-err-prev.log");
+    freopen(NX2_LOGS "/mkxp.log", "w", stdout);
+    freopen(NX2_LOGS "/mkxp-err.log", "w", stderr);
     setvbuf(stdout, NULL, _IOLBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
     printf("mkxp-z NX2 starting (built " __DATE__ " " __TIME__ ")\n");
     fprintf(stderr, "mkxp-z NX2 built " __DATE__ " " __TIME__ "\n");
+    nx2_migrate();
+    nx2_options();
     /* OpenAL Soft logs to stderr. */
     setenv("ALSOFT_LOGLEVEL", "2", 1);
     /* Without a driver list, OpenAL Soft keeps the backends listed before
@@ -318,8 +322,15 @@ int main(int argc, char *argv[]) {
       }
       int pick = nxPickGame(argv[0], names, count);
       int rc = pick >= 0 ? nx_game_open(argv[0], names[pick], dataDir, sizeof(dataDir)) : -1;
-      if (pick >= 0)
+      if (pick >= 0) {
         fprintf(stderr, "[nx] game: %s\n", names[pick]);
+        std::string base = names[pick];
+        size_t dot = base.rfind('.');
+        if (dot != std::string::npos && (strcasecmp(base.c_str() + dot, ".mkxpz") == 0 ||
+                                         strcasecmp(base.c_str() + dot, ".zip") == 0))
+          base.erase(dot);
+        nx2_keymap_load(base.c_str());
+      }
       for (size_t i = 0; i < count; i++)
         free(names[i]);
       if (rc != 0) {
@@ -358,19 +369,17 @@ int main(int argc, char *argv[]) {
      * (win32_wrap.rb stands in for the Win32API calls games make). */
     {
         struct { const char *path; const unsigned char *data; unsigned int len; } pre[] = {
-            {"sdmc:/mkxp/native/nx_compat.rb", nx_compat_rb, nx_compat_rb_len},
-            {"sdmc:/mkxp/native/win32_wrap.rb", win32_wrap_rb, win32_wrap_rb_len},
-            {"sdmc:/mkxp/native/kgl2_wrap.rb", kgl2_wrap_rb, kgl2_wrap_rb_len},
+            {NX2_SYSTEM "/nx_compat.rb", nx_compat_rb, nx_compat_rb_len},
+            /* switch/nx_keys.rb: the key menu (button set in config.ini) */
+            {NX2_SYSTEM "/nx_keys.rb", nx_keys_rb, nx_keys_rb_len},
+            {NX2_SYSTEM "/win32_wrap.rb", win32_wrap_rb, win32_wrap_rb_len},
+            {NX2_SYSTEM "/kgl2_wrap.rb", kgl2_wrap_rb, kgl2_wrap_rb_len},
             /* switch/nx_trace.rb, what the game does (images, transitions,
-             * sounds, script position) in mkxp.log: only with an empty file
-             * sdmc:/mkxp/native/trace, as it slows the game down. */
-            {"sdmc:/mkxp/native/nx_trace.rb", nx_trace_rb, nx_trace_rb_len},
+             * sounds, script position) in mkxp.log: only with trace = on in
+             * config.ini, as it slows the game down. */
+            {NX2_SYSTEM "/nx_trace.rb", nx_trace_rb, nx_trace_rb_len},
         };
-        bool trace = false;
-        if (FILE *f = fopen("sdmc:/mkxp/native/trace", "rb")) {
-            fclose(f);
-            trace = true;
-        }
+        bool trace = nx2_options()->trace;
         size_t at = 0;
         for (auto &p : pre) {
             if (p.data == nx_trace_rb && !trace)
@@ -480,16 +489,12 @@ int main(int argc, char *argv[]) {
         }
         conf.fullscreen = true;
         conf.fixedAspectRatio = true;
-        /* Scaling of the game frame, chosen by the first word of
-         * sdmc:/mkxp/native/scaling.txt: sharp (default: integer upscale
-         * with sharp pixels, then bilinear for the last step, as the libretro
-         * build's sharp filter), linear, nearest, bicubic or lanczos. */
-        char mode[32] = "sharp";
-        if (FILE *f = fopen("sdmc:/mkxp/native/scaling.txt", "rb")) {
-            if (fscanf(f, "%31s", mode) != 1)
-                strcpy(mode, "sharp");
-            fclose(f);
-        }
+        /* Scaling of the game frame, config.ini's scaling: sharp (default:
+         * integer upscale with sharp pixels, then bilinear for the last
+         * step, as the libretro build's sharp filter), linear, nearest,
+         * bicubic or lanczos. */
+        char mode[32];
+        snprintf(mode, sizeof(mode), "%s", nx2_options()->scaling);
         conf.integerScaling.active = false;
         conf.integerScaling.lastMileScaling = true;
         if (!strcmp(mode, "linear")) {

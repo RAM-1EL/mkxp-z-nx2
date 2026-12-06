@@ -5,7 +5,7 @@
  * Graphics/Titles/, read through PhysFS from the archive or folder), its
  * name from Game.ini, and whether a save exists. D-pad or left stick to
  * move (held: repeats), A to play, + to quit. The last game played is
- * selected first (sdmc:/mkxp/native/last.txt).
+ * selected first (sdmc:/mkxp/system/nx2/last.txt).
  *
  * Included once by src/main.cpp (Switch only). Drawn with SDL's renderer in
  * its own window, closed before mkxp-z opens its own; PhysFS mounts made for
@@ -266,7 +266,7 @@ static int nxPickGame(const char *argv0, char **names, size_t count)
     std::vector<Game> games(count);
     int sel = 0;
     char last[512] = {0};
-    if (FILE *f = fopen("sdmc:/mkxp/native/last.txt", "rb")) {
+    if (FILE *f = fopen("sdmc:/mkxp/system/nx2/last.txt", "rb")) {
         if (fgets(last, sizeof(last), f))
             last[strcspn(last, "\r\n")] = 0;
         fclose(f);
@@ -279,7 +279,7 @@ static int nxPickGame(const char *argv0, char **names, size_t count)
                                                                                              : g.file.find_last_of('.')));
         g.kind = ext == ".mkxpz" ? "Archive .mkxpz" : ext == ".zip" ? "Archive .zip" : "Dossier";
         if (g.kind != "Dossier") {
-            std::string saves = "sdmc:/mkxp/native/saves/" + baseName(g.file);
+            std::string saves = "sdmc:/mkxp/saves/" + baseName(g.file);
             if (DIR *d = opendir(saves.c_str())) {
                 struct dirent *e;
                 while ((e = readdir(d)))
@@ -514,7 +514,7 @@ static int nxPickGame(const char *argv0, char **names, size_t count)
     SDL_DestroyWindow(w);
 
     if (result >= 0)
-        if (FILE *f = fopen("sdmc:/mkxp/native/last.txt", "wb")) {
+        if (FILE *f = fopen("sdmc:/mkxp/system/nx2/last.txt", "wb")) {
             fprintf(f, "%s\n", names[result]);
             fclose(f);
         }

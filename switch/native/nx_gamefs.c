@@ -7,7 +7,7 @@
  * newlib device that reads through PhysFS (the archive, with an overlay
  * folder on the SD card mounted above it) and sends every write to that
  * overlay folder: saves and other files a game writes land in
- * sdmc:/mkxp/native/saves/<game>/, the archive itself is never changed.
+ * sdmc:/mkxp/saves/<game>/, the archive itself is never changed.
  * mkxp-z's own FileSystem then uses the same PhysFS search path. */
 #include <dirent.h>
 #include <errno.h>
@@ -559,7 +559,7 @@ int nx_game_open(const char *argv0, const char *name, char *data_dir, size_t n)
 		return 0;
 	}
 	char overlay[PATH_MAX];
-	snprintf(overlay, sizeof(overlay), "sdmc:/mkxp/native/saves/%s", name);
+	snprintf(overlay, sizeof(overlay), "sdmc:/mkxp/saves/%s", name);
 	char *dot = strrchr(overlay, '.');
 	if (dot)
 		*dot = 0;
