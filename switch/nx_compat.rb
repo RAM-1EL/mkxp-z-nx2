@@ -40,6 +40,19 @@ module NXCompat
     end
   end
 
+  # Pokemon Uranium's StringInput (data in memory read as a file) inherits
+  # from IO without being an open file. Ruby 3's Marshal.load reads an IO
+  # through getbyte, which IO answers with "uninitialized stream": its
+  # translations, among others, failed to load. getbyte reads from the
+  # string, through the game's own read.
+  def self.fix_string_input(mod)
+    return unless mod <= ::IO && mod.instance_method(:getbyte).owner == ::IO
+    mod.send(:define_method, :getbyte) do
+      c = read(1)
+      c.nil? || c.empty? ? nil : c.getbyte(0)
+    end
+  end
+
   # Games for Ruby 1.8 add `alias getbyte []`, `alias setbyte []=` and
   # `alias bytesize size` to String (Xenoverse does, three times), as 1.8 had
   # no getbyte and its String#[] returned a byte. In Ruby 3, [] returns a
@@ -53,6 +66,7 @@ module NXCompat
 
   FIXES = {
     ["StringInput", :getc] => method(:fix_getc),
+    ["StringInput", :read] => ->(mod) { fix_string_input(mod) },
     ["Window_TextEntry_Keyboard", :update] => ->(mod) { fix_text_entry(mod) },
     ["Object", :map_alt_sprite_letters_for_pokemon] => ->(mod) { fix_alt_sprites(mod) },
     ["String", :getbyte] => ->(mod) { fix_string(mod, :getbyte) },
@@ -845,8 +859,19 @@ module NXRegexFix
 end
 
 module NXCompat
+  # `io.read(1)[0]` was the byte as an Integer in Ruby 1.8, a one-character
+  # String in Ruby 3 (Uranium's OGG length reader then fails with
+  # "undefined method `times' for String" after the title screen).
+  READ_BYTE = /\.read\(1\)\[0\]/
+
   def self.fix_script(name, src)
-    return src if ruby3_game? || !(src.include?("\\x") || src.include?("/n"))
+    return src if ruby3_game?
+    if src.match?(READ_BYTE)
+      n = src.scan(READ_BYTE).size
+      src = src.gsub(READ_BYTE, ".read(1).getbyte(0)")
+      log("script #{name}: #{n} read(1)[0] byte reads fixed")
+    end
+    return src unless src.include?("\\x") || src.include?("/n")
     out, n = NXRegexFix.fix(src)
     log("script #{name}: #{n} Ruby 1.8 regexps converted") if n > 0
     out
