@@ -219,15 +219,24 @@ struct SoundOpenHandler : FileSystem::OpenHandler
 			SndfileHandle handle(sfvirtual, &ops);
 			if (!(errnum = handle.error()))
 			{
+				/* Vorbis and MP3 are decoded as floats: without clipping,
+				 * libsndfile wraps samples past 1.0 around when converting
+				 * to 16 bits (Infinite Fusion's loud cries crackled). */
+				handle.command(SFC_SET_CLIPPING, NULL, SF_TRUE);
 				uint8_t sampleSize = 2;
 				uint32_t sampleCount = (uint32_t)handle.frames() * (uint32_t)handle.channels();
 				int16_t *buf = (int16_t *)std::malloc(sampleSize * sampleCount);
 				if (buf)
 				{
 					buffer = new SoundBuffer;
-					buffer->bytes = sampleSize * sampleCount;
 					ALenum alFormat = chooseALFormat(sampleSize, handle.channels());
-					handle.read(buf, sampleCount);
+					/* frames() is an estimate for compressed files: only
+					 * what was decoded is played (the rest was garbage). */
+					sf_count_t got = handle.read(buf, sampleCount);
+					if (got < 0)
+						got = 0;
+					sampleCount = (uint32_t)got - (uint32_t)got % (uint32_t)handle.channels();
+					buffer->bytes = sampleSize * sampleCount;
 					AL::Buffer::uploadData(buffer->alBuffer, alFormat, buf,
 					                       buffer->bytes, handle.samplerate());
 					std::free(buf);
@@ -294,6 +303,8 @@ struct SoundOpenHandler : FileSystem::OpenHandler
 		if (buf == NULL) {
 			return false;
 		}
+		/* No wrap-around of loud float samples (see the Switch path). */
+		handle.command(SFC_SET_CLIPPING, NULL, SF_TRUE);
 		handle.read(buf, sampleCount);
 		AL::Buffer::uploadData(buffer->alBuffer, alFormat, buf,
 							   buffer->bytes, handle.samplerate());
