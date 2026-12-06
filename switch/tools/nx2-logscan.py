@@ -162,14 +162,20 @@ def main():
     # --- Pauses
     slow = []
     kbd = None  # how long the Switch keyboard stayed open, if it just closed
+    last_slow = None
     for l in out:
         k = re.search(r"\[swkbd\] keyboard open (\d+) ?ms", l)
         if k:
             kbd = int(k.group(1))
             continue
+        d = re.search(r"\] f\d+(?: t[\d.]+)?\s+(in|gc): (.*)$", l)
+        if d and last_slow is not None:
+            last_slow[4] += f"\n            {'détail' if d.group(1) == 'in' else 'GC'} : {short(d.group(2), 400)}"
+            continue
         m = re.search(r"\] f(\d+)(?: t([\d.]+))? slow: (\d+) ms between updates, from (.*) to (.*)$", l)
         if not m:
             continue
+        last_slow = None
         ms = int(m.group(3))
         note = ""
         if kbd is not None and kbd <= ms <= kbd + 1500:
@@ -177,10 +183,11 @@ def main():
         kbd = None
         if ms >= 200:
             when = f" à {float(m.group(2)):.1f} s" if m.group(2) else ""
-            slow.append((ms, m.group(1) + when + note, m.group(4), m.group(5)))
+            last_slow = [ms, m.group(1) + when + note, m.group(4), m.group(5), ""]
+            slow.append(last_slow)
     slow.sort(key=lambda x: -x[0])
     show("Pauses de 200 ms ou plus entre deux images (les plus longues d'abord)", slow, all_items,
-         lambda s: f"{s[0]:>6} ms  f{s[1]}\n            avant : {short(s[2], 200)}\n            après : {short(s[3], 200)}")
+         lambda s: f"{s[0]:>6} ms  f{s[1]}\n            avant : {short(s[2], 200)}\n            après : {short(s[3], 200)}{s[4]}")
 
     reads = []
     for l in out:

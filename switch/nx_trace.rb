@@ -166,9 +166,14 @@ module Graphics
       now = (Process.clock_gettime(Process::CLOCK_MONOTONIC) rescue nil)
       here = NXTrace.where
       if now && @nx_trace_last && now - @nx_trace_last > 0.1
-        NXTrace.log("slow: #{((now - @nx_trace_last) * 1000).round} ms between updates, from " +
+        ms = ((now - @nx_trace_last) * 1000).round
+        gcs = GC.count - (@nx_trace_gc || GC.count)
+        NXTrace.log("slow: #{ms} ms between updates, from " +
                     (@nx_trace_where || []).join(" < ")[0, 250] + " to " + here.join(" < ")[0, 250])
+        NXTrace.log("  gc: #{gcs} GCs, #{(GC.stat(:time) rescue 0) - (@nx_trace_gct || 0)} ms") if gcs > 0
+        NXTrace.prof_report(ms)
       end
+      NXTrace.prof_reset
       @nx_trace_where = here
       @nx_trace_n = (@nx_trace_n || 0) + 1
       if @nx_trace_n % 20 == 0
@@ -176,6 +181,8 @@ module Graphics
       end
       r = nx_trace_update(*a)
       @nx_trace_last = (Process.clock_gettime(Process::CLOCK_MONOTONIC) rescue nil)
+      @nx_trace_gc = GC.count
+      @nx_trace_gct = (GC.stat(:time) rescue 0)
       NXTrace.perf_frame(now, @nx_trace_last)
       r
     end
@@ -457,6 +464,94 @@ module Marshal
         r
       end
       ruby2_keywords(:load) if respond_to?(:ruby2_keywords, true)
+    end
+  end
+end
+
+# Where a slow frame goes: time and calls per engine method, logged with the
+# "slow:" line as "  in: Bitmap#blt 412x 230 ms, ...". Covers the engine
+# calls that build windows and menus (create, blit, text) and file loads.
+module NXTrace
+  @prof = Hash.new { |h, k| h[k] = [0, 0.0] }
+  @prof_depth = 0
+  class << self
+    attr_reader :prof
+  end
+
+  def self.prof_add(key, t)
+    return unless t && (n = now)
+    e = @prof[key]
+    e[0] += 1
+    e[1] += n - t
+  end
+
+  # Nested calls (blt inside draw_text...) count in their outer call only.
+  def self.timed(key)
+    return yield if @prof_depth > 0
+    @prof_depth += 1
+    t = now
+    begin
+      yield
+    ensure
+      @prof_depth -= 1
+      prof_add(key, t)
+    end
+  end
+
+  def self.prof_report(frame_ms)
+    top = @prof.sort_by { |_, v| -v[1] }.first(8)
+    total = @prof.sum { |_, v| v[1] } * 1000
+    parts = top.map { |k, v| "#{k} #{v[0]}x #{(v[1] * 1000).round} ms" }
+    log("  in: #{parts.join(', ')}; measured #{total.round} of #{frame_ms} ms") unless parts.empty?
+  rescue Exception
+  end
+
+  def self.prof_reset
+    @prof.clear
+  end
+
+  def self.prof_wrap(cls, names, singleton = false)
+    target = singleton ? cls.singleton_class : cls
+    label = singleton ? "#{cls.name}." : "#{cls.name}#"
+    names.each do |m|
+      next unless target.method_defined?(m) || target.private_method_defined?(m)
+      orig = :"nx_prof_#{m.to_s.sub('=', '_set').sub('?', '_q')}"
+      next if target.method_defined?(orig) || target.private_method_defined?(orig)
+      priv = target.private_method_defined?(m)
+      target.send(:alias_method, orig, m)
+      key = "#{label}#{m}"
+      target.send(:define_method, m) do |*a, &b|
+        NXTrace.timed(key) { send(orig, *a, &b) }
+      end
+      target.send(:ruby2_keywords, m) rescue nil
+      target.send(:private, m) if priv
+    end
+  rescue Exception => e
+    log("prof_wrap #{cls} failed: #{e.class} #{e.message}")
+  end
+end
+
+NXTrace.prof_wrap(Bitmap, %i[initialize dispose blt stretch_blt fill_rect gradient_fill_rect clear clear_rect
+                             draw_text text_size get_pixel set_pixel hue_change blur radial_blur dup clone
+                             font=])
+NXTrace.prof_wrap(Sprite, %i[initialize dispose bitmap= update])
+NXTrace.prof_wrap(Window, %i[initialize dispose update windowskin= contents=]) if defined?(Window)
+NXTrace.prof_wrap(Viewport, %i[initialize dispose])
+NXTrace.prof_wrap(Tilemap, %i[initialize dispose update]) if defined?(Tilemap)
+NXTrace.prof_wrap(Plane, %i[initialize dispose]) if defined?(Plane)
+NXTrace.prof_wrap(Marshal, %i[load dump], true)
+NXTrace.prof_wrap(File, %i[open read binread exist? file? directory?], true)
+NXTrace.prof_wrap(Dir, %i[glob entries [] exist?], true)
+NXTrace.prof_wrap(Kernel, %i[load_data save_data])
+NXTrace.prof_wrap(Audio, %i[bgm_play bgs_play me_play se_play], true)
+NXTrace.prof_wrap(Graphics, %i[transition freeze snap_to_bitmap], true)
+module GC
+  class << self
+    unless method_defined?(:nx_prof_gc_start)
+      alias_method :nx_prof_gc_start, :start
+      def start(*a, **k)
+        NXTrace.timed("GC.start") { nx_prof_gc_start(*a, **k) }
+      end
     end
   end
 end
