@@ -53,7 +53,7 @@ module NXCompat
 
   FIXES = {
     ["StringInput", :getc] => method(:fix_getc),
-    ["Window_TextEntry_Keyboard", :update] => method(:fix_text_entry),
+    ["Window_TextEntry_Keyboard", :update] => ->(mod) { fix_text_entry(mod) },
     ["String", :getbyte] => ->(mod) { fix_string(mod, :getbyte) },
     ["String", :setbyte] => ->(mod) { fix_string(mod, :setbyte) },
     ["String", :bytesize] => ->(mod) { fix_string(mod, :bytesize) },
