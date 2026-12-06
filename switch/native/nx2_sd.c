@@ -64,15 +64,14 @@ void nx2_migrate(void)
 		while ((e = readdir(d))) {
 			if (e->d_name[0] == '.')
 				continue;
-			char from[512], to[600];
+			char from[512], to[700];
 			snprintf(from, sizeof(from), OLD_ROOT "/saves/%s", e->d_name);
 			snprintf(to, sizeof(to), NX2_SAVES "/%s", e->d_name);
-			if (exists(to)) {
-				char base[560];
-				snprintf(base, sizeof(base), "%s", to);
-				snprintf(to, sizeof(to), "%s.native-old", base);
-				for (int i = 2; exists(to) && i < 100; i++)
-					snprintf(to, sizeof(to), "%s.native-old%d", base, i);
+			for (int i = 1; exists(to) && i < 100; i++) {
+				if (i == 1)
+					snprintf(to, sizeof(to), NX2_SAVES "/%s.native-old", e->d_name);
+				else
+					snprintf(to, sizeof(to), NX2_SAVES "/%s.native-old%d", e->d_name, i);
 			}
 			if (exists(to))
 				fprintf(stderr, "[nx2] %s stays in place: no free name\n", from);

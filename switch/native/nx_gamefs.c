@@ -95,9 +95,11 @@ static const char *pfs(const char *p)
 	return p[1] ? p + 1 : "/";
 }
 
-static void overlay_path(const char *p, char *out, size_t n)
+/* The overlay's real path for p; -1 if it does not fit (a cut path would
+ * name another file). */
+static int overlay_path(const char *p, char *out, size_t n)
 {
-	snprintf(out, n, "%s%s", overlay_root, p[1] ? p : "");
+	return (size_t)snprintf(out, n, "%s%s", overlay_root, p[1] ? p : "") < n ? 0 : -1;
 }
 
 static void mkdir_parents(const char *real)
@@ -157,7 +159,7 @@ static int is_deleted(const char *p)
 
 static void deleted_save(void)
 {
-	char real[PATH_MAX];
+	char real[PATH_MAX + 16];
 	snprintf(real, sizeof(real), "%s/" DELETED_FILE, overlay_root);
 	if (!deleted_n) {
 		remove(real);
@@ -173,7 +175,7 @@ static void deleted_save(void)
 
 static void deleted_load(void)
 {
-	char real[PATH_MAX], line[PATH_MAX];
+	char real[PATH_MAX + 16], line[PATH_MAX];
 	snprintf(real, sizeof(real), "%s/" DELETED_FILE, overlay_root);
 	FILE *f = fopen(real, "rb");
 	if (!f)
@@ -379,7 +381,7 @@ static int copy_up(const char *rp, const char *real)
 	PHYSFS_File *in = PHYSFS_openRead(pfs(rp));
 	if (!in)
 		return -1;
-	char tmp[PATH_MAX];
+	char tmp[PATH_MAX + 16];
 	snprintf(tmp, sizeof(tmp), "%s" TMP_SUFFIX, real);
 	FILE *out = fopen(tmp, "wb");
 	if (!out) {
@@ -439,7 +441,10 @@ static int g_open(struct _reent *r, void *fs, const char *path, int flags, int m
 	 * case, so an existing overlay file is reused) */
 	const char *wp = found ? rp : p;
 	char real[PATH_MAX];
-	overlay_path(wp, real, sizeof(real));
+	if (overlay_path(wp, real, sizeof(real))) {
+		r->_errno = ENAMETOOLONG;
+		return -1;
+	}
 	mkdir_parents(real);
 	struct stat st;
 	if (found && !(flags & O_TRUNC) && stat(real, &st) != 0 && copy_up(rp, real) != 0) {
@@ -565,7 +570,10 @@ static int g_unlink(struct _reent *r, const char *path)
 		r->_errno = EACCES; /* as Windows answers for a folder */
 		return -1;
 	}
-	overlay_path(rp, real, sizeof(real));
+	if (overlay_path(rp, real, sizeof(real))) {
+		r->_errno = ENAMETOOLONG;
+		return -1;
+	}
 	struct stat st;
 	if (stat(real, &st) == 0 && unlink(real) != 0) {
 		r->_errno = errno;
@@ -588,7 +596,10 @@ static int g_mkdir(struct _reent *r, const char *path, int mode)
 		r->_errno = EEXIST;
 		return -1;
 	}
-	overlay_path(p, real, sizeof(real));
+	if (overlay_path(p, real, sizeof(real))) {
+		r->_errno = ENAMETOOLONG;
+		return -1;
+	}
 	mkdir_parents(real);
 	if (mkdir(real, mode) != 0) {
 		r->_errno = errno;
@@ -609,7 +620,10 @@ static int g_rmdir(struct _reent *r, const char *path)
 		r->_errno = ENOENT;
 		return -1;
 	}
-	overlay_path(rp, real, sizeof(real));
+	if (overlay_path(rp, real, sizeof(real))) {
+		r->_errno = ENAMETOOLONG;
+		return -1;
+	}
 	struct stat st;
 	if (stat(real, &st) == 0 && rmdir(real) != 0) {
 		r->_errno = errno;
@@ -630,7 +644,7 @@ static int g_rmdir(struct _reent *r, const char *path)
 static int g_rename(struct _reent *r, const char *from, const char *to)
 {
 	char a[PATH_MAX], b[PATH_MAX], ra[PATH_MAX], rb[PATH_MAX];
-	char reala[PATH_MAX], realb[PATH_MAX], aside[PATH_MAX];
+	char reala[PATH_MAX], realb[PATH_MAX], aside[PATH_MAX + 16];
 	if (norm(from, a, sizeof(a)) || norm(to, b, sizeof(b))) {
 		r->_errno = ENAMETOOLONG;
 		return -1;
@@ -642,8 +656,10 @@ static int g_rename(struct _reent *r, const char *from, const char *to)
 	int dir = is_dir(ra);
 	int dest = resolve(b, rb, sizeof(rb));
 	const char *wb = dest ? rb : b;
-	overlay_path(ra, reala, sizeof(reala));
-	overlay_path(wb, realb, sizeof(realb));
+	if (overlay_path(ra, reala, sizeof(reala)) || overlay_path(wb, realb, sizeof(realb))) {
+		r->_errno = ENAMETOOLONG;
+		return -1;
+	}
 	struct stat st;
 	if (stat(reala, &st) != 0) {
 		if (dir) {
@@ -729,7 +745,8 @@ static int g_dirnext(struct _reent *r, DIR_ITER *ds, char *name, struct stat *st
 			return -1;
 		}
 		d->idx++;
-		snprintf(p, sizeof(p), "%s/%s", d->path[1] ? d->path : "", e);
+		if ((size_t)snprintf(p, sizeof(p), "%s/%s", d->path[1] ? d->path : "", e) >= sizeof(p))
+			continue; /* too long to reach anyway */
 		if (!hidden(e) && !is_deleted(p))
 			break;
 	}
