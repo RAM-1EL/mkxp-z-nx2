@@ -52,6 +52,7 @@ static pthread_once_t bufs_once = PTHREAD_ONCE_INIT;
 
 uint64_t iobuf_reads, iobuf_bytes, iobuf_ticks;
 uint64_t (*iobuf_clock)(void);
+void (*iobuf_write_open)(const char *path);
 
 static void bufs_init(void) {
     for (int i = 0; i < IOBUF_MAX_FD; i++) pthread_mutex_init(&bufs[i].lock, NULL);
@@ -100,10 +101,21 @@ int __wrap_open(const char *path, int flags, ...) {
         va_end(ap);
     }
     int fd = __real_open(path, flags, mode);
-    if (fd >= 0 && fd < IOBUF_MAX_FD && (flags & O_ACCMODE) == O_RDONLY) {
+    if (fd >= 0 && fd < IOBUF_MAX_FD) {
         pthread_once(&bufs_once, bufs_init);
         struct iobuf *b = &bufs[fd];
         pthread_mutex_lock(&b->lock);
+        /* Every new descriptor starts unbuffered: a previous one of the same
+         * number may have been closed without close() (fdopen + fclose,
+         * dup2), and buffering a file opened for writing would swallow its
+         * seeks (a save written at the wrong offset). */
+        b->on = false;
+        b->data_len = 0;
+        if ((flags & O_ACCMODE) != O_RDONLY) {
+            pthread_mutex_unlock(&b->lock);
+            if (iobuf_write_open) iobuf_write_open(path);
+            return fd;
+        }
         if (!b->data) b->data = malloc(IOBUF_SIZE);
         b->on = b->data != NULL;
         b->data_off = 0;

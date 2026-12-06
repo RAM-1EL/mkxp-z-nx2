@@ -1,4 +1,4 @@
-/* mkxp-z NX native: the game's archive (.mkxpz / .zip) as a "game:" device.
+/* mkxp-z NX2: the game's archive (.mkxpz / .zip) as a "game:" device.
  *
  * Desktop mkxp-z reads mkxp.json, Game.ini and preload scripts with plain
  * file I/O, and games read their own files with Ruby's File and Dir (old
@@ -8,7 +8,11 @@
  * folder on the SD card mounted above it) and sends every write to that
  * overlay folder: saves and other files a game writes land in
  * sdmc:/mkxp/saves/<game>/, the archive itself is never changed.
- * mkxp-z's own FileSystem then uses the same PhysFS search path. */
+ * mkxp-z's own FileSystem then uses the same PhysFS search path.
+ *
+ * It answers as Windows would: names match whatever their case, rename
+ * replaces an existing file, and a file of the archive can be deleted
+ * (hidden through the overlay's .nx2-deleted list). */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -112,12 +116,229 @@ static void mkdir_parents(const char *real)
 	}
 }
 
+static void lower(const char *in, char *out, size_t n)
+{
+	size_t i = 0;
+	for (; in[i] && i + 1 < n; i++)
+		out[i] = (in[i] >= 'A' && in[i] <= 'Z') ? in[i] + 32 : in[i];
+	out[i] = 0;
+}
+
+/* NX2's own files in the overlay, never shown to the game */
+#define DELETED_FILE ".nx2-deleted"
+#define TMP_SUFFIX ".nx2-tmp"
+
+static int hidden(const char *name)
+{
+	size_t l = strlen(name), t = sizeof(TMP_SUFFIX) - 1;
+	return !strcmp(name, DELETED_FILE) || (l > t && !strcmp(name + l - t, TMP_SUFFIX));
+}
+
+/* ------------------------------------------------- deleted archive files --
+ * The archive cannot change, so a file of it the game deletes is listed in
+ * the overlay's .nx2-deleted (lower-case paths, one per line) and hidden
+ * from then on; writing the file again brings it back. As on Windows,
+ * File.delete of a shipped file then succeeds. */
+
+static char **deleted;
+static size_t deleted_n;
+
+static int is_deleted(const char *p)
+{
+	if (!deleted_n)
+		return 0;
+	char l[PATH_MAX];
+	lower(p, l, sizeof(l));
+	for (size_t i = 0; i < deleted_n; i++)
+		if (!strcmp(deleted[i], l))
+			return 1;
+	return 0;
+}
+
+static void deleted_save(void)
+{
+	char real[PATH_MAX];
+	snprintf(real, sizeof(real), "%s/" DELETED_FILE, overlay_root);
+	if (!deleted_n) {
+		remove(real);
+		return;
+	}
+	FILE *f = fopen(real, "wb");
+	if (!f)
+		return;
+	for (size_t i = 0; i < deleted_n; i++)
+		fprintf(f, "%s\n", deleted[i]);
+	fclose(f);
+}
+
+static void deleted_load(void)
+{
+	char real[PATH_MAX], line[PATH_MAX];
+	snprintf(real, sizeof(real), "%s/" DELETED_FILE, overlay_root);
+	FILE *f = fopen(real, "rb");
+	if (!f)
+		return;
+	while (fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = 0;
+		if (line[0] != '/')
+			continue;
+		char **t = realloc(deleted, (deleted_n + 1) * sizeof(*deleted));
+		if (!t)
+			break;
+		deleted = t;
+		deleted[deleted_n++] = strdup(line);
+	}
+	fclose(f);
+}
+
+static unsigned names_gen; /* bumped by every change: drops the name cache */
+
+static void set_deleted(const char *p, int on)
+{
+	char l[PATH_MAX];
+	lower(p, l, sizeof(l));
+	for (size_t i = 0; i < deleted_n; i++)
+		if (!strcmp(deleted[i], l)) {
+			if (!on) {
+				free(deleted[i]);
+				deleted[i] = deleted[--deleted_n];
+				deleted_save();
+				names_gen++;
+			}
+			return;
+		}
+	if (!on)
+		return;
+	char **t = realloc(deleted, (deleted_n + 1) * sizeof(*deleted));
+	if (!t)
+		return;
+	deleted = t;
+	deleted[deleted_n++] = strdup(l);
+	deleted_save();
+	names_gen++;
+}
+
+/* ---------------------------------------------------------- name case --
+ * Windows finds "Graphics/pictures/X.PNG" when the archive holds
+ * "Graphics/Pictures/x.png"; PhysFS's zip reader does not (mkxp-z's path
+ * cache only covers its own loads, not the game's File and Dir). A path
+ * missing as written is looked up again ignoring ASCII case, component by
+ * component; results, misses included, are cached until something changes
+ * through game:. */
+
+#define NAME_BUCKETS 1024
+#define NAME_MAX_ENTRIES 16384
+typedef struct name_entry {
+	struct name_entry *next;
+	char *key; /* lower-case path */
+	char *found; /* real path, or NULL: missing */
+} name_entry;
+static name_entry *names[NAME_BUCKETS];
+static size_t names_count;
+static unsigned names_cached_gen;
+
+static void names_clear(void)
+{
+	for (size_t i = 0; i < NAME_BUCKETS; i++) {
+		name_entry *e = names[i];
+		while (e) {
+			name_entry *n = e->next;
+			free(e->key);
+			free(e->found);
+			free(e);
+			e = n;
+		}
+		names[i] = NULL;
+	}
+	names_count = 0;
+}
+
 static unsigned long path_hash(const char *p)
 {
 	unsigned long h = 5381;
 	while (*p)
 		h = h * 33 + (unsigned char)*p++;
 	return h ? h : 1;
+}
+
+/* The real (archive or overlay) path of normalized path p, in out: 1 if
+ * it exists, 0 if not. */
+static int resolve(const char *p, char *out, size_t n)
+{
+	if (!p[1]) {
+		snprintf(out, n, "/");
+		return 1;
+	}
+	const char *base = strrchr(p, '/') + 1;
+	if (hidden(base) || is_deleted(p))
+		return 0;
+	if (PHYSFS_exists(pfs(p))) {
+		snprintf(out, n, "%s", p);
+		return 1;
+	}
+
+	if (names_cached_gen != names_gen || names_count > NAME_MAX_ENTRIES) {
+		names_clear();
+		names_cached_gen = names_gen;
+	}
+	char key[PATH_MAX];
+	lower(p, key, sizeof(key));
+	unsigned long b = path_hash(key) % NAME_BUCKETS;
+	for (name_entry *e = names[b]; e; e = e->next)
+		if (!strcmp(e->key, key)) {
+			if (!e->found)
+				return 0;
+			snprintf(out, n, "%s", e->found);
+			return 1;
+		}
+
+	/* Walk p's components, each matched ignoring case if needed */
+	char cur[PATH_MAX] = "", cand[PATH_MAX];
+	int ok = 1;
+	const char *s = p;
+	while (ok && *s) {
+		s++; /* the '/' */
+		const char *e = strchr(s, '/');
+		size_t l = e ? (size_t)(e - s) : strlen(s);
+		snprintf(cand, sizeof(cand), "%s/%.*s", cur, (int)l, s);
+		if (!PHYSFS_exists(pfs(cand))) {
+			ok = 0;
+			char **list = PHYSFS_enumerateFiles(cur[0] ? cur + 1 : "/");
+			for (char **i = list; list && *i; i++)
+				if (strlen(*i) == l && !strncasecmp(*i, s, l) && !hidden(*i)) {
+					snprintf(cand, sizeof(cand), "%s/%s", cur, *i);
+					ok = 1;
+					break;
+				}
+			PHYSFS_freeList(list);
+		}
+		snprintf(cur, sizeof(cur), "%s", cand);
+		s += l;
+	}
+	if (ok && is_deleted(cur))
+		ok = 0;
+
+	name_entry *ne = malloc(sizeof(*ne));
+	if (ne) {
+		ne->key = strdup(key);
+		ne->found = ok ? strdup(cur) : NULL;
+		ne->next = names[b];
+		names[b] = ne;
+		names_count++;
+	}
+	if (ok)
+		snprintf(out, n, "%s", cur);
+	return ok;
+}
+
+/* A change through game: (the name cache may be stale); a file under
+ * Graphics/ also drops mkxp-z's decoded image cache (iobuf.h's hook). */
+#include "iobuf.h"
+static void changed(const char *p)
+{
+	names_gen++;
+	if (iobuf_write_open)
+		iobuf_write_open(p);
 }
 
 static int fill_stat(const char *p, struct stat *st)
@@ -131,8 +352,9 @@ static int fill_stat(const char *p, struct stat *st)
 		st->st_mode = S_IFDIR | 0777;
 		return 0;
 	}
+	char rp[PATH_MAX];
 	PHYSFS_Stat s;
-	if (!PHYSFS_stat(pfs(p), &s))
+	if (!resolve(p, rp, sizeof(rp)) || !PHYSFS_stat(pfs(rp), &s))
 		return -1;
 	st->st_mode = (s.filetype == PHYSFS_FILETYPE_DIRECTORY ? S_IFDIR : S_IFREG) | 0666;
 	st->st_size = s.filesize > 0 ? s.filesize : 0;
@@ -149,47 +371,63 @@ static int is_dir(const char *p)
 	return fill_stat(p, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-/* Copies a file of the archive into the overlay before it is changed. */
-static int copy_up(const char *p, const char *real)
+/* Copies the file rp of the archive into the overlay (real) before it is
+ * changed: through a temporary file, so that a full SD card or a crash
+ * never leaves a cut copy hiding the archive's file. */
+static int copy_up(const char *rp, const char *real)
 {
-	PHYSFS_File *in = PHYSFS_openRead(pfs(p));
+	PHYSFS_File *in = PHYSFS_openRead(pfs(rp));
 	if (!in)
 		return -1;
-	FILE *out = fopen(real, "wb");
+	char tmp[PATH_MAX];
+	snprintf(tmp, sizeof(tmp), "%s" TMP_SUFFIX, real);
+	FILE *out = fopen(tmp, "wb");
 	if (!out) {
 		PHYSFS_close(in);
 		return -1;
 	}
 	char buf[16384];
 	PHYSFS_sint64 r;
-	while ((r = PHYSFS_readBytes(in, buf, sizeof(buf))) > 0)
-		fwrite(buf, 1, (size_t)r, out);
-	fclose(out);
+	int bad = 0;
+	while (!bad && (r = PHYSFS_readBytes(in, buf, sizeof(buf))) > 0)
+		bad = fwrite(buf, 1, (size_t)r, out) != (size_t)r;
+	bad |= r < 0 || !PHYSFS_eof(in);
+	bad |= fflush(out) != 0 || ferror(out);
+	bad |= fclose(out) != 0;
 	PHYSFS_close(in);
+	if (bad || rename(tmp, real) != 0) {
+		remove(tmp);
+		return -1;
+	}
 	return 0;
 }
 
 static int g_open(struct _reent *r, void *fs, const char *path, int flags, int mode)
 {
 	gfile *f = fs;
-	char p[PATH_MAX];
+	char p[PATH_MAX], rp[PATH_MAX];
 	f->pf = NULL;
 	f->fd = -1;
 	if (norm(path, p, sizeof(p))) {
 		r->_errno = ENAMETOOLONG;
 		return -1;
 	}
+	if (hidden(strrchr(p, '/') + 1)) {
+		r->_errno = EACCES;
+		return -1;
+	}
 	int acc = flags & O_ACCMODE;
 	int write = acc != O_RDONLY || (flags & O_TRUNC);
+	int found = resolve(p, rp, sizeof(rp));
 	if (!write) {
-		if (is_dir(p)) {
+		if (found && is_dir(rp)) {
 			/* EACCES, as Windows answers: games written for it rescue
 			 * that one (Essentials' pbGetFileChar opens
 			 * "Graphics/Autotiles/" for an empty autotile name). */
 			r->_errno = EACCES;
 			return -1;
 		}
-		f->pf = PHYSFS_openRead(pfs(p));
+		f->pf = found ? PHYSFS_openRead(pfs(rp)) : NULL;
 		if (f->pf)
 			return 0;
 		if (!(flags & O_CREAT)) {
@@ -197,17 +435,24 @@ static int g_open(struct _reent *r, void *fs, const char *path, int flags, int m
 			return -1;
 		}
 	}
+	/* Written in the overlay under the name found (the SD card ignores
+	 * case, so an existing overlay file is reused) */
+	const char *wp = found ? rp : p;
 	char real[PATH_MAX];
-	overlay_path(p, real, sizeof(real));
+	overlay_path(wp, real, sizeof(real));
 	mkdir_parents(real);
 	struct stat st;
-	if (!(flags & O_TRUNC) && stat(real, &st) != 0 && PHYSFS_exists(pfs(p)))
-		copy_up(p, real);
+	if (found && !(flags & O_TRUNC) && stat(real, &st) != 0 && copy_up(rp, real) != 0) {
+		r->_errno = errno ? errno : EIO;
+		return -1;
+	}
 	f->fd = open(real, flags, mode);
 	if (f->fd < 0) {
 		r->_errno = errno;
 		return -1;
 	}
+	set_deleted(wp, 0);
+	changed(wp);
 	return 0;
 }
 
@@ -304,83 +549,155 @@ static int g_stat(struct _reent *r, const char *path, struct stat *st)
 	return 0;
 }
 
-/* Changes only the overlay: files of the archive cannot be removed. */
-static int overlay_op(struct _reent *r, const char *path, int which, int mode)
+/* Deletes the overlay's copy; a file of the archive is listed as deleted. */
+static int g_unlink(struct _reent *r, const char *path)
 {
-	char p[PATH_MAX], real[PATH_MAX];
+	char p[PATH_MAX], rp[PATH_MAX], real[PATH_MAX];
 	if (norm(path, p, sizeof(p))) {
 		r->_errno = ENAMETOOLONG;
 		return -1;
 	}
-	overlay_path(p, real, sizeof(real));
-	int rc;
-	if (which == 0) {
-		rc = unlink(real);
-	} else if (which == 1) {
-		mkdir_parents(real);
-		rc = mkdir(real, mode);
-	} else {
-		rc = rmdir(real);
+	if (!resolve(p, rp, sizeof(rp))) {
+		r->_errno = ENOENT;
+		return -1;
 	}
-	if (rc != 0) {
-		r->_errno = (errno == ENOENT && PHYSFS_exists(pfs(p))) ? EROFS : errno;
+	if (is_dir(rp)) {
+		r->_errno = EACCES; /* as Windows answers for a folder */
+		return -1;
+	}
+	overlay_path(rp, real, sizeof(real));
+	struct stat st;
+	if (stat(real, &st) == 0 && unlink(real) != 0) {
+		r->_errno = errno;
+		return -1;
+	}
+	if (PHYSFS_exists(pfs(rp)))
+		set_deleted(rp, 1);
+	changed(rp);
+	return 0;
+}
+
+static int g_mkdir(struct _reent *r, const char *path, int mode)
+{
+	char p[PATH_MAX], rp[PATH_MAX], real[PATH_MAX];
+	if (norm(path, p, sizeof(p))) {
+		r->_errno = ENAMETOOLONG;
+		return -1;
+	}
+	if (resolve(p, rp, sizeof(rp))) {
+		r->_errno = EEXIST;
+		return -1;
+	}
+	overlay_path(p, real, sizeof(real));
+	mkdir_parents(real);
+	if (mkdir(real, mode) != 0) {
+		r->_errno = errno;
+		return -1;
+	}
+	changed(p);
+	return 0;
+}
+
+static int g_rmdir(struct _reent *r, const char *path)
+{
+	char p[PATH_MAX], rp[PATH_MAX], real[PATH_MAX];
+	if (norm(path, p, sizeof(p))) {
+		r->_errno = ENAMETOOLONG;
+		return -1;
+	}
+	if (!resolve(p, rp, sizeof(rp)) || !is_dir(rp)) {
+		r->_errno = ENOENT;
+		return -1;
+	}
+	overlay_path(rp, real, sizeof(real));
+	struct stat st;
+	if (stat(real, &st) == 0 && rmdir(real) != 0) {
+		r->_errno = errno;
+		return -1;
+	}
+	changed(rp);
+	/* A folder of the archive stays: it still holds the archive's files */
+	if (PHYSFS_exists(pfs(rp))) {
+		r->_errno = ENOTEMPTY;
 		return -1;
 	}
 	return 0;
 }
 
-static int g_unlink(struct _reent *r, const char *path)
-{
-	return overlay_op(r, path, 0, 0);
-}
-
-static int g_mkdir(struct _reent *r, const char *path, int mode)
-{
-	return overlay_op(r, path, 1, mode);
-}
-
-static int g_rmdir(struct _reent *r, const char *path)
-{
-	return overlay_op(r, path, 2, 0);
-}
-
+/* Replaces an existing destination, as Ruby's File.rename does on Windows
+ * (the SD card's rename refuses to); the old destination is set aside until
+ * the new one is in place. */
 static int g_rename(struct _reent *r, const char *from, const char *to)
 {
 	char a[PATH_MAX], b[PATH_MAX], ra[PATH_MAX], rb[PATH_MAX];
+	char reala[PATH_MAX], realb[PATH_MAX], aside[PATH_MAX];
 	if (norm(from, a, sizeof(a)) || norm(to, b, sizeof(b))) {
 		r->_errno = ENAMETOOLONG;
 		return -1;
 	}
-	overlay_path(a, ra, sizeof(ra));
-	overlay_path(b, rb, sizeof(rb));
-	struct stat st;
-	if (stat(ra, &st) != 0 && PHYSFS_exists(pfs(a))) {
-		mkdir_parents(ra);
-		copy_up(a, ra);
-	}
-	mkdir_parents(rb);
-	if (rename(ra, rb) != 0) {
-		r->_errno = errno;
+	if (!resolve(a, ra, sizeof(ra))) {
+		r->_errno = ENOENT;
 		return -1;
 	}
+	int dir = is_dir(ra);
+	int dest = resolve(b, rb, sizeof(rb));
+	const char *wb = dest ? rb : b;
+	overlay_path(ra, reala, sizeof(reala));
+	overlay_path(wb, realb, sizeof(realb));
+	struct stat st;
+	if (stat(reala, &st) != 0) {
+		if (dir) {
+			r->_errno = EXDEV; /* a folder of the archive cannot move */
+			return -1;
+		}
+		mkdir_parents(reala);
+		if (copy_up(ra, reala) != 0) {
+			r->_errno = EIO;
+			return -1;
+		}
+	}
+	mkdir_parents(realb);
+	aside[0] = 0;
+	if (dest && !dir && strcasecmp(reala, realb) && stat(realb, &st) == 0) {
+		snprintf(aside, sizeof(aside), "%s" TMP_SUFFIX, realb);
+		remove(aside);
+		if (rename(realb, aside) != 0) {
+			r->_errno = errno;
+			return -1;
+		}
+	}
+	if (rename(reala, realb) != 0) {
+		r->_errno = errno;
+		if (aside[0])
+			rename(aside, realb);
+		return -1;
+	}
+	if (aside[0])
+		remove(aside);
+	if (PHYSFS_exists(pfs(ra)))
+		set_deleted(ra, 1);
+	set_deleted(wb, 0);
+	changed(ra);
+	changed(wb);
 	return 0;
 }
 
 static int g_chdir(struct _reent *r, const char *path)
 {
-	char p[PATH_MAX];
-	if (norm(path, p, sizeof(p)) || !is_dir(p)) {
+	char p[PATH_MAX], rp[PATH_MAX];
+	if (norm(path, p, sizeof(p)) || !resolve(p, rp, sizeof(rp)) || !is_dir(rp)) {
 		r->_errno = ENOENT;
 		return -1;
 	}
-	strcpy(game_cwd, p);
+	strcpy(game_cwd, rp);
 	return 0;
 }
 
 static DIR_ITER *g_diropen(struct _reent *r, DIR_ITER *ds, const char *path)
 {
 	gdir *d = ds->dirStruct;
-	if (norm(path, d->path, sizeof(d->path)) || !is_dir(d->path)) {
+	char p[PATH_MAX];
+	if (norm(path, p, sizeof(p)) || !resolve(p, d->path, sizeof(d->path)) || !is_dir(d->path)) {
 		r->_errno = ENOENT;
 		return NULL;
 	}
@@ -403,19 +720,22 @@ static int g_dirreset(struct _reent *r, DIR_ITER *ds)
 static int g_dirnext(struct _reent *r, DIR_ITER *ds, char *name, struct stat *st)
 {
 	gdir *d = ds->dirStruct;
-	const char *e = d->list[d->idx];
-	if (!e) {
-		r->_errno = ENOENT;
-		return -1;
-	}
-	d->idx++;
-	snprintf(name, NAME_MAX + 1, "%s", e);
-	if (st) {
-		char p[PATH_MAX];
+	const char *e;
+	char p[PATH_MAX];
+	for (;;) {
+		e = d->list[d->idx];
+		if (!e) {
+			r->_errno = ENOENT;
+			return -1;
+		}
+		d->idx++;
 		snprintf(p, sizeof(p), "%s/%s", d->path[1] ? d->path : "", e);
-		if (fill_stat(p, st))
-			memset(st, 0, sizeof(*st));
+		if (!hidden(e) && !is_deleted(p))
+			break;
 	}
+	snprintf(name, NAME_MAX + 1, "%s", e);
+	if (st && fill_stat(p, st))
+		memset(st, 0, sizeof(*st));
 	return 0;
 }
 
@@ -471,6 +791,7 @@ int nx_gamefs_mount(const char *archive, const char *overlay, const char *argv0)
 	char probe[PATH_MAX];
 	snprintf(probe, sizeof(probe), "%s/x", overlay_root);
 	mkdir_parents(probe);
+	deleted_load();
 
 	if (!PHYSFS_mount(archive, "/", 1)) {
 		fprintf(stderr, "gamefs: cannot mount %s: %s\n", archive,
@@ -567,17 +888,4 @@ int nx_game_open(const char *argv0, const char *name, char *data_dir, size_t n)
 		return -1;
 	snprintf(data_dir, n, "game:/");
 	return 0;
-}
-
-int nx_game_select(const char *argv0, char *data_dir, size_t n)
-{
-	char *names[256];
-	size_t count = nx_game_list(names, 256);
-	int rc = -1;
-	for (size_t i = 0; i < count; i++) {
-		if (rc != 0)
-			rc = nx_game_open(argv0, names[i], data_dir, n);
-		free(names[i]);
-	}
-	return rc;
 }
