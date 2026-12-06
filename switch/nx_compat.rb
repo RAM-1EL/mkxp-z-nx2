@@ -206,6 +206,7 @@ module NXCompat
   SFIXES = {
     ["Encryption", :xor] => ->(mod) { fix_xor(mod) },
     ["MapFactoryHelper", :getMapDims] => ->(mod) { fix_map_dims(mod) },
+    ["Updater", :shouldUseBuiltInUpdater?] => ->(mod) { fix_updater(mod) },
   }
 
   # Essentials' MapFactoryHelper.getMapDims loads a whole map file to learn
@@ -259,6 +260,14 @@ module NXCompat
       end
       d ? d.dup : orig.call(id)
     end
+  end
+
+  # Pokemon Reborn's built-in updater downloads patch.zip from its site and
+  # extracts it over the game: the Windows release's patches, which must not
+  # land on this build. Off, as on its dev version (no update check, no
+  # "Update available" entry on the load screen).
+  def self.fix_updater(mod)
+    mod.define_singleton_method(:shouldUseBuiltInUpdater?) { false }
   end
 
   def self.fix_xor(mod)
@@ -975,6 +984,96 @@ module NXCompat
   rescue Exception => e
     log("script #{name}: regexp conversion failed (#{e.class})")
     src
+  end
+end
+
+# Libraries Windows games require that this Ruby doesn't have. A LoadError
+# is a ScriptError, which the games' `rescue` misses (Pokemon Reborn's
+# script loader then stopped on `require 'socket'`). Only when the game has
+# not defined the library's classes itself (Pokemon Insurgence makes its own
+# TCPSocket and rescues the LoadError):
+# - socket: sockets that fail at once as when offline (Errno::ENETUNREACH,
+#   which Reborn's online menu rescues: "Server is not online...");
+# - discord (Reborn's Discord Rich Presence, a Windows .so): a module whose
+#   calls do nothing;
+# - rubygems, which needs rbconfig (absent): Gem::Version alone, from the
+#   game's own stdlib (Reborn compares version strings with it).
+module NXRequire
+  def require(name)
+    super
+  rescue LoadError
+    raise unless NXCompat.require_fallback(name.to_s)
+    true
+  end
+end
+
+module NXCompat
+  @stubs = {}
+
+  def self.require_fallback(name)
+    lib = File.basename(name, ".rb")
+    return true if @stubs[lib]
+    ok = case lib
+         when "socket" then offline_sockets
+         when "discord" then discord_stub
+         when "rubygems" then gem_version_only
+         else false
+         end
+    if ok
+      @stubs[lib] = true
+      log("require '#{name}': #{ok}")
+    end
+    ok ? true : false
+  end
+
+  def self.offline_sockets
+    return false if defined?(::BasicSocket) || defined?(::TCPSocket) || defined?(::Socket)
+    err = Errno.const_defined?(:ENETUNREACH) ? Errno::ENETUNREACH : Errno::EIO
+    Object.const_set(:SocketError, Class.new(StandardError)) unless defined?(::SocketError)
+    basic = Class.new(::IO)
+    basic.define_singleton_method(:new) { |*| raise err, "no network on the Switch build" }
+    basic.define_singleton_method(:open) { |*| raise err, "no network on the Switch build" }
+    Object.const_set(:BasicSocket, basic)
+    Object.const_set(:IPSocket, Class.new(basic))
+    Object.const_set(:TCPSocket, Class.new(::IPSocket))
+    Object.const_set(:TCPServer, Class.new(::TCPSocket))
+    Object.const_set(:UDPSocket, Class.new(::IPSocket))
+    Object.const_set(:Socket, Class.new(basic))
+    ::Socket.define_singleton_method(:gethostname) { "switch" }
+    "offline sockets (connections fail as without network)"
+  end
+
+  def self.discord_stub
+    return false if defined?(::Discord)
+    mod = Module.new
+    mod.define_singleton_method(:method_missing) { |*| nil }
+    mod.define_singleton_method(:respond_to_missing?) { |*| true }
+    Object.const_set(:Discord, mod)
+    "Discord stub (no rich presence)"
+  end
+
+  def self.gem_version_only
+    return "Gem::Version already there" if defined?(::Gem::Version)
+    Object.const_set(:Gem, Module.new) unless defined?(::Gem)
+    begin
+      require "rubygems/version"
+    rescue LoadError
+      return false
+    end
+    defined?(::Gem::Version) ? "Gem::Version only (no rbconfig for full rubygems)" : false
+  end
+end
+::Kernel.prepend(NXRequire)
+
+# Pokemon Reborn's mkxp-z build plays every sound effect through
+# Audio.se_play_position(name, volume, pitch, x, y, z) (sounds placed around
+# the player), which upstream mkxp-z doesn't have: here the sound plays
+# unplaced, as Reborn itself does on JoiPlay.
+if defined?(::Audio) && !::Audio.respond_to?(:se_play_position) && ::Audio.respond_to?(:se_play)
+  module ::Audio
+    def self.se_play_position(name, volume = 100, pitch = 100, *_position)
+      se_play(name, volume, pitch)
+    end
   end
 end
 
