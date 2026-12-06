@@ -47,6 +47,12 @@ void nx2_keymap_load(const char *game);
 size_t nx2_keymap_count(void);
 const char *nx2_keymap_button(size_t i);
 const char *nx2_keymap_key(size_t i);
+/* The game nx2_keymap_load was given. */
+const char *nx2_game(void);
+/* Sets (key) or removes (key NULL or "") one button of the current game's
+ * mapping and saves it in config.ini's [keys.<game>]; a button mapped in
+ * [keys] is removed with "BUTTON = none". 0 on success. */
+int nx2_keymap_save(const char *button, const char *key);
 
 #ifdef __cplusplus
 }

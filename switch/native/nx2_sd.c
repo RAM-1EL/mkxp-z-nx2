@@ -238,8 +238,18 @@ static struct {
 } map[MAX_MAP];
 static size_t map_n;
 
+static char game_name[256];
+
 static void map_set(const char *button, const char *key)
 {
+	if (!strcasecmp(key, "none")) {
+		for (size_t i = 0; i < map_n; i++)
+			if (!strcasecmp(map[i].button, button)) {
+				map[i] = map[--map_n];
+				return;
+			}
+		return;
+	}
 	for (size_t i = 0; i < map_n; i++)
 		if (!strcasecmp(map[i].button, button)) {
 			snprintf(map[i].key, sizeof(map[i].key), "%s", key);
@@ -268,6 +278,7 @@ static void map_cb(const char *section, const char *key, const char *value, void
 void nx2_keymap_load(const char *game)
 {
 	map_n = 0;
+	snprintf(game_name, sizeof(game_name), "%s", game ? game : "");
 	char sec[300];
 	snprintf(sec, sizeof(sec), "keys.%s", game ? game : "");
 	struct map_ud m = {sec, 0};
@@ -291,4 +302,134 @@ const char *nx2_keymap_button(size_t i)
 const char *nx2_keymap_key(size_t i)
 {
 	return i < map_n ? map[i].key : "";
+}
+
+const char *nx2_game(void)
+{
+	return game_name;
+}
+
+static void global_cb(const char *section, const char *key, const char *value, void *ud)
+{
+	(void)value;
+	struct { const char *button; int found; } *g = ud;
+	if (!strcasecmp(section, "keys") && !strcasecmp(key, g->button))
+		g->found = 1;
+}
+
+/* "  ZL = F8 ; comment" -> does its key name equal button? */
+static int line_is(const char *line, const char *button)
+{
+	char buf[512];
+	snprintf(buf, sizeof(buf), "%s", line);
+	char *c = strpbrk(buf, ";#");
+	if (c)
+		*c = 0;
+	char *eq = strchr(buf, '=');
+	if (!eq)
+		return 0;
+	*eq = 0;
+	trim(buf);
+	return !strcasecmp(buf, button);
+}
+
+static int line_header(const char *line, char *name, size_t n)
+{
+	char buf[512];
+	snprintf(buf, sizeof(buf), "%s", line);
+	trim(buf);
+	if (buf[0] != '[')
+		return 0;
+	char *end = strchr(buf, ']');
+	if (end)
+		*end = 0;
+	snprintf(name, n, "%s", buf + 1);
+	trim(name);
+	return 1;
+}
+
+int nx2_keymap_save(const char *button, const char *key)
+{
+	if (!button || !button[0] || !game_name[0])
+		return -1;
+	int removing = !key || !key[0];
+	struct { const char *button; int found; } g = {button, 0};
+	ini_each(global_cb, &g);
+	const char *value = removing ? (g.found ? "none" : NULL) : key;
+
+	/* config.ini's lines (it is small) */
+	FILE *f = fopen(NX2_CONFIG, "rb");
+	char **lines = NULL;
+	size_t n = 0, cap = 0;
+	char buf[512];
+	while (f && fgets(buf, sizeof(buf), f)) {
+		size_t l = strlen(buf);
+		while (l && (buf[l - 1] == '\n' || buf[l - 1] == '\r'))
+			buf[--l] = 0;
+		if (n == cap) {
+			cap = cap ? cap * 2 : 64;
+			lines = realloc(lines, cap * sizeof(*lines));
+		}
+		lines[n++] = strdup(buf);
+	}
+	if (f)
+		fclose(f);
+
+	char sec[300], name[300];
+	snprintf(sec, sizeof(sec), "keys.%s", game_name);
+	ssize_t head = -1, end = (ssize_t)n, last = -1, hit = -1;
+	for (size_t i = 0; i < n; i++) {
+		if (line_header(lines[i], name, sizeof(name))) {
+			if (head >= 0) {
+				end = (ssize_t)i;
+				break;
+			}
+			if (!strcasecmp(name, sec))
+				head = (ssize_t)i;
+			continue;
+		}
+		if (head < 0)
+			continue;
+		if (lines[i][0])
+			last = (ssize_t)i;
+		if (hit < 0 && line_is(lines[i], button))
+			hit = (ssize_t)i;
+	}
+	(void)end;
+
+	FILE *o = fopen(NX2_CONFIG ".tmp", "wb");
+	if (!o) {
+		for (size_t i = 0; i < n; i++)
+			free(lines[i]);
+		free(lines);
+		return -1;
+	}
+	ssize_t after = hit >= 0 ? hit : (last >= 0 ? last : head);
+	for (size_t i = 0; i < n; i++) {
+		if ((ssize_t)i == hit) {
+			if (value)
+				fprintf(o, "%s = %s\n", button, value);
+		} else {
+			fprintf(o, "%s\n", lines[i]);
+		}
+		if (hit < 0 && head >= 0 && (ssize_t)i == after && value)
+			fprintf(o, "%s = %s\n", button, value);
+	}
+	if (head < 0 && value)
+		fprintf(o, "%s[%s]\n%s = %s\n", n && lines[n - 1][0] ? "\n" : "", sec, button, value);
+	for (size_t i = 0; i < n; i++)
+		free(lines[i]);
+	free(lines);
+	if (fclose(o) != 0) {
+		remove(NX2_CONFIG ".tmp");
+		return -1;
+	}
+	remove(NX2_CONFIG);
+	if (rename(NX2_CONFIG ".tmp", NX2_CONFIG) != 0) {
+		fprintf(stderr, "[nx2] could not save %s (%d)\n", NX2_CONFIG, errno);
+		return -1;
+	}
+	map_set(button, value ? value : "none");
+	fprintf(stderr, "[nx2] saved [%s] %s = %s\n", sec, button, value ? value : "(removed)");
+	return 0;
 }

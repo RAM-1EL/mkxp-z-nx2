@@ -1,7 +1,8 @@
 # mkxp-z NX2: the key menu. The menu button (config.ini, [nx2] menu = MINUS)
 # opens a grid of keyboard keys over the game; A sends the chosen key to the
 # game (as a real key press: Input.trigger?, triggerex? and the game's own
-# key reads all see it), B or the menu button closes it.
+# key reads all see it) or assigns it to a button for this game (saved in
+# config.ini's [keys.<game>]); B or the menu button closes it.
 #
 # Loaded before the game's scripts: the Input methods and constants are
 # taken now, so the menu still works when a game rewrites Input.
@@ -35,8 +36,13 @@ module NXKeys
     @open
   end
 
+  ACTIONS = ["Envoyer au jeu", "Assigner à un bouton", "Annuler"]
+
   def self.run(update)
     @open = true
+    @mode = :grid
+    @act = 0
+    @msg = nil
     w = REAL_W.call
     h = REAL_H.call
     vp = Viewport.new(0, 0, w, h)
@@ -48,19 +54,52 @@ module NXKeys
     loop do
       update.call
       IN_UPDATE.call
-      break if NX2.menu_requested? || IN_TRIGGER.call(K_BACK)
-      if IN_TRIGGER.call(K_OK)
-        sent = KEYS[@row][@col]
-        break
+      break if NX2.menu_requested?
+      key = KEYS[@row][@col]
+      redraw = true
+      case @mode
+      when :grid
+        if IN_TRIGGER.call(K_BACK) then break
+        elsif IN_TRIGGER.call(K_OK) then @mode = :action; @act = 0
+        elsif IN_REPEAT.call(K_UP) then @row = (@row - 1) % KEYS.size
+        elsif IN_REPEAT.call(K_DOWN) then @row = (@row + 1) % KEYS.size
+        elsif IN_REPEAT.call(K_LEFT) then @col = (@col - 1) % KEYS[@row].size
+        elsif IN_REPEAT.call(K_RIGHT) then @col = (@col + 1) % KEYS[@row].size
+        else redraw = false
+        end
+      when :action
+        if IN_TRIGGER.call(K_BACK) then @mode = :grid
+        elsif IN_REPEAT.call(K_UP) then @act = (@act - 1) % ACTIONS.size
+        elsif IN_REPEAT.call(K_DOWN) then @act = (@act + 1) % ACTIONS.size
+        elsif IN_TRIGGER.call(K_OK)
+          case @act
+          when 0 then sent = key; break
+          when 1 then @mode = :capture; NX2.capture_start
+          else @mode = :grid
+          end
+        else redraw = false
+        end
+      when :capture
+        if (button = NX2.capture_take)
+          old = NX2.bindings.find { |b, _| b.casecmp(button) == 0 }
+          if old && old[1].casecmp(key) == 0
+            NX2.bind(button, nil)
+            @msg = "#{bname(button)} : touche #{label(key)} retirée"
+          elsif NX2.bind(button, key)
+            @msg = "#{bname(button)} = #{label(key)} (enregistré pour ce jeu)"
+          else
+            @msg = "Impossible d'assigner #{bname(button)}"
+          end
+          NXCompat.log("key menu: #{button} = #{key}") if defined?(NXCompat)
+          @mode = :grid
+        elsif IN_TRIGGER.call(K_BACK)
+          NX2.capture_stop
+          @mode = :grid
+        else
+          redraw = false
+        end
       end
-      moved = true
-      if IN_REPEAT.call(K_UP) then @row = (@row - 1) % KEYS.size
-      elsif IN_REPEAT.call(K_DOWN) then @row = (@row + 1) % KEYS.size
-      elsif IN_REPEAT.call(K_LEFT) then @col = (@col - 1) % KEYS[@row].size
-      elsif IN_REPEAT.call(K_RIGHT) then @col = (@col + 1) % KEYS[@row].size
-      else moved = false
-      end
-      draw(sp.bitmap) if moved
+      draw(sp.bitmap) if redraw
     end
     sp.bitmap.dispose
     sp.dispose
@@ -75,41 +114,93 @@ module NXKeys
   rescue Exception => e
     NXCompat.log("key menu failed: #{e.class}: #{e.message}") if defined?(NXCompat)
   ensure
+    NX2.capture_stop
     @open = false
+  end
+
+  BNAMES = { "PLUS" => "+", "MINUS" => "-", "LSTICK" => "Stick G", "RSTICK" => "Stick D",
+             "UP" => "Haut", "DOWN" => "Bas", "LEFT" => "Gauche", "RIGHT" => "Droite" }
+
+  def self.bname(b)
+    BNAMES[b.upcase] || b.upcase
+  end
+
+  def self.label(k)
+    LABELS[k] || k
+  end
+
+  def self.font(b, size, bold, color)
+    b.font.size = [size.round, 8].max
+    b.font.bold = bold
+    b.font.color = color
   end
 
   def self.draw(b)
     w = b.width
     h = b.height
     b.clear
-    b.fill_rect(0, 0, w, h, Color.new(8, 10, 18, 200))
+    b.fill_rect(0, 0, w, h, Color.new(8, 10, 18, 210))
     cols = 12
     pad = (w / 40.0).round
     gap = [(w / 160.0).round, 1].max
     cw = (w - pad * 2 - gap * (cols - 1)) / cols
-    ch = [(h / 9.0).round, cw].min
-    top = (h - KEYS.size * (ch + gap) - ch) / 2
-    b.font.size = [(ch * 0.42).round, 8].max
-    b.font.bold = true
-    b.font.color = Color.new(235, 238, 245)
-    b.draw_text(pad, top - ch, w - pad * 2, ch, "Touches du clavier", 1)
+    ch = [(h / 11.0).round, cw].min
+    top = (h - (KEYS.size + 4) * (ch + gap)) / 2 + ch
+    tw = w - pad * 2
+    font(b, ch * 0.5, true, Color.new(235, 238, 245))
+    b.draw_text(pad, top - ch - gap, tw, ch, "Touches du clavier", 1)
     KEYS.each_with_index do |row, r|
       row.each_with_index do |key, c|
         x = pad + c * (cw + gap)
         y = top + r * (ch + gap)
         sel = r == @row && c == @col
         b.fill_rect(x, y, cw, ch, sel ? Color.new(90, 150, 255) : Color.new(40, 46, 64))
-        label = LABELS[key] || key
-        b.font.size = [(ch * (label.size > 4 ? 0.3 : 0.42)).round, 8].max
-        b.font.color = sel ? Color.new(255, 255, 255) : Color.new(200, 206, 220)
-        b.draw_text(x, y, cw, ch, label, 1)
+        l = label(key)
+        font(b, ch * (l.size > 4 ? 0.3 : 0.42), true, sel ? Color.new(255, 255, 255) : Color.new(200, 206, 220))
+        b.draw_text(x, y, cw, ch, l, 1)
       end
     end
-    b.font.size = [(ch * 0.36).round, 8].max
-    b.font.bold = false
-    b.font.color = Color.new(170, 178, 196)
     y = top + KEYS.size * (ch + gap) + gap
-    b.draw_text(pad, y, w - pad * 2, ch, "A : envoyer      B : fermer", 1)
+    font(b, ch * 0.36, false, Color.new(170, 178, 196))
+    b.draw_text(pad, y, tw, ch, "A : choisir      B : fermer", 1)
+    binds = NX2.bindings.map { |bt, k| "#{bname(bt)} = #{label(k)}" }
+    font(b, ch * 0.36, false, Color.new(150, 200, 255))
+    b.draw_text(pad, y + ch, tw, ch, binds.empty? ? "Aucun bouton assigné pour ce jeu" : "Ce jeu : " + binds.join("   "), 1)
+    if @msg
+      font(b, ch * 0.36, true, Color.new(140, 230, 160))
+      b.draw_text(pad, y + ch * 2, tw, ch, @msg, 1)
+    end
+    key = KEYS[@row][@col]
+    case @mode
+    when :action
+      bw = [w / 2, cw * 7].max
+      bh = ch * (ACTIONS.size + 1) + gap * ACTIONS.size
+      bx = (w - bw) / 2
+      by = (h - bh) / 2
+      b.fill_rect(bx - 2, by - 2, bw + 4, bh + 4, Color.new(90, 150, 255))
+      b.fill_rect(bx, by, bw, bh, Color.new(20, 24, 36))
+      font(b, ch * 0.42, true, Color.new(235, 238, 245))
+      b.draw_text(bx, by, bw, ch, "Touche #{label(key)}", 1)
+      ACTIONS.each_with_index do |t, i|
+        yy = by + (i + 1) * (ch + gap)
+        sel = i == @act
+        b.fill_rect(bx + gap * 2, yy, bw - gap * 4, ch, Color.new(90, 150, 255)) if sel
+        font(b, ch * 0.4, sel, sel ? Color.new(255, 255, 255) : Color.new(200, 206, 220))
+        b.draw_text(bx, yy, bw, ch, t, 1)
+      end
+    when :capture
+      bw = [w * 3 / 4, cw * 9].max
+      bh = ch * 3
+      bx = (w - bw) / 2
+      by = (h - bh) / 2
+      b.fill_rect(bx - 2, by - 2, bw + 4, bh + 4, Color.new(90, 150, 255))
+      b.fill_rect(bx, by, bw, bh, Color.new(20, 24, 36))
+      font(b, ch * 0.42, true, Color.new(235, 238, 245))
+      b.draw_text(bx, by, bw, ch, "Appuie sur le bouton qui enverra #{label(key)}", 1)
+      font(b, ch * 0.34, false, Color.new(200, 206, 220))
+      b.draw_text(bx, by + ch, bw, ch, "L, R, ZL, ZR, X, Y, +, sticks", 1)
+      b.draw_text(bx, by + ch * 2, bw, ch, "B : annuler   (même bouton + même touche = retirer)", 1)
+    end
   end
 end
 

@@ -66,6 +66,7 @@ AL_FUN(DeviceResume, LPALCDEVICERESUMESOFT)
  * button that opens the key menu (switch/nx_keys.rb). A mapped button drives
  * the keyboard key instead of the controller button. */
 #include <atomic>
+#include <mutex>
 #include <strings.h>
 #include "nx2_sd.h"
 
@@ -75,32 +76,48 @@ static size_t nxBindCount;
 static NxBind nxMenu = { false, -1, SDL_SCANCODE_UNKNOWN, false };
 static std::atomic<int> nxMenuRequests(0);
 
+static const struct { const char *name; bool axis; int idx; } nxButtons[] = {
+    { "A", false, SDL_CONTROLLER_BUTTON_A }, { "B", false, SDL_CONTROLLER_BUTTON_B },
+    { "X", false, SDL_CONTROLLER_BUTTON_X }, { "Y", false, SDL_CONTROLLER_BUTTON_Y },
+    { "L", false, SDL_CONTROLLER_BUTTON_LEFTSHOULDER },
+    { "R", false, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER },
+    { "ZL", true, SDL_CONTROLLER_AXIS_TRIGGERLEFT },
+    { "ZR", true, SDL_CONTROLLER_AXIS_TRIGGERRIGHT },
+    { "PLUS", false, SDL_CONTROLLER_BUTTON_START },
+    { "MINUS", false, SDL_CONTROLLER_BUTTON_BACK },
+    { "LSTICK", false, SDL_CONTROLLER_BUTTON_LEFTSTICK },
+    { "RSTICK", false, SDL_CONTROLLER_BUTTON_RIGHTSTICK },
+    { "UP", false, SDL_CONTROLLER_BUTTON_DPAD_UP },
+    { "DOWN", false, SDL_CONTROLLER_BUTTON_DPAD_DOWN },
+    { "LEFT", false, SDL_CONTROLLER_BUTTON_DPAD_LEFT },
+    { "RIGHT", false, SDL_CONTROLLER_BUTTON_DPAD_RIGHT },
+};
+#define NX_BUTTON_COUNT (sizeof nxButtons / sizeof nxButtons[0])
+
 static bool nxButtonFromName(const char *n, bool &axis, int &idx)
 {
-    static const struct { const char *name; bool axis; int idx; } tab[] = {
-        { "A", false, SDL_CONTROLLER_BUTTON_A }, { "B", false, SDL_CONTROLLER_BUTTON_B },
-        { "X", false, SDL_CONTROLLER_BUTTON_X }, { "Y", false, SDL_CONTROLLER_BUTTON_Y },
-        { "L", false, SDL_CONTROLLER_BUTTON_LEFTSHOULDER },
-        { "R", false, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER },
-        { "ZL", true, SDL_CONTROLLER_AXIS_TRIGGERLEFT },
-        { "ZR", true, SDL_CONTROLLER_AXIS_TRIGGERRIGHT },
-        { "PLUS", false, SDL_CONTROLLER_BUTTON_START },
-        { "MINUS", false, SDL_CONTROLLER_BUTTON_BACK },
-        { "LSTICK", false, SDL_CONTROLLER_BUTTON_LEFTSTICK },
-        { "RSTICK", false, SDL_CONTROLLER_BUTTON_RIGHTSTICK },
-        { "UP", false, SDL_CONTROLLER_BUTTON_DPAD_UP },
-        { "DOWN", false, SDL_CONTROLLER_BUTTON_DPAD_DOWN },
-        { "LEFT", false, SDL_CONTROLLER_BUTTON_DPAD_LEFT },
-        { "RIGHT", false, SDL_CONTROLLER_BUTTON_DPAD_RIGHT },
-    };
-    for (size_t i = 0; i < sizeof tab / sizeof tab[0]; i++)
-        if (!strcasecmp(n, tab[i].name)) {
-            axis = tab[i].axis;
-            idx = tab[i].idx;
+    for (size_t i = 0; i < NX_BUTTON_COUNT; i++)
+        if (!strcasecmp(n, nxButtons[i].name)) {
+            axis = nxButtons[i].axis;
+            idx = nxButtons[i].idx;
             return true;
         }
     return false;
 }
+
+static const char *nxButtonName(bool axis, int idx)
+{
+    for (size_t i = 0; i < NX_BUTTON_COUNT; i++)
+        if (nxButtons[i].axis == axis && nxButtons[i].idx == idx)
+            return nxButtons[i].name;
+    return NULL;
+}
+
+/* nxBinds is changed from the RGSS thread (key menu) */
+static std::mutex nxBindLock;
+/* Key menu's "assign": the next button press is reported, not passed on */
+static std::atomic<bool> nxCapturing(false);
+static std::atomic<const char *> nxCaptured(nullptr);
 
 static void nxBindsInit()
 {
@@ -130,6 +147,20 @@ static void nxBindsInit()
 /* Handles a button or trigger change; true when NX2 took it. */
 static bool nxBindEvent(bool axis, int idx, bool down, uint8_t *keys)
 {
+    if (down && nxCapturing) {
+        const char *name = nxButtonName(axis, idx);
+        /* A, B and the D-pad stay with the menu (B cancels) */
+        bool menuOwn = !axis && (idx == SDL_CONTROLLER_BUTTON_A || idx == SDL_CONTROLLER_BUTTON_B ||
+                                 idx == SDL_CONTROLLER_BUTTON_DPAD_UP || idx == SDL_CONTROLLER_BUTTON_DPAD_DOWN ||
+                                 idx == SDL_CONTROLLER_BUTTON_DPAD_LEFT || idx == SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
+        bool isMenu = nxMenu.idx >= 0 && nxMenu.axis == axis && nxMenu.idx == idx;
+        if (name && !menuOwn && !isMenu) {
+            nxCaptured = name;
+            nxCapturing = false;
+            return true;
+        }
+    }
+    std::lock_guard<std::mutex> lock(nxBindLock);
     for (size_t i = 0; i < nxBindCount; i++) {
         NxBind &b = nxBinds[i];
         if (b.axis != axis || b.idx != idx)
@@ -147,6 +178,65 @@ static bool nxBindEvent(bool axis, int idx, bool down, uint8_t *keys)
         return true;
     }
     return false;
+}
+
+extern "C" void nx2_capture_start(void)
+{
+    nxCaptured = nullptr;
+    nxCapturing = true;
+}
+
+extern "C" void nx2_capture_stop(void)
+{
+    nxCapturing = false;
+}
+
+extern "C" const char *nx2_capture_take(void)
+{
+    return nxCaptured.exchange(nullptr);
+}
+
+/* Changes one button of the live mapping (key NULL or "": removed). */
+extern "C" int nx2_bind_live(const char *button, const char *key)
+{
+    bool axis;
+    int idx;
+    if (!nxButtonFromName(button, axis, idx))
+        return -1;
+    SDL_Scancode sc = SDL_SCANCODE_UNKNOWN;
+    if (key && key[0]) {
+        sc = SDL_GetScancodeFromName(key);
+        if (sc == SDL_SCANCODE_UNKNOWN)
+            return -1;
+    }
+    std::lock_guard<std::mutex> lock(nxBindLock);
+    size_t i = 0;
+    while (i < nxBindCount && !(nxBinds[i].axis == axis && nxBinds[i].idx == idx))
+        i++;
+    if (i < nxBindCount) {
+        if (nxBinds[i].down)
+            EventThread::keyStates[nxBinds[i].sc] = false;
+        if (sc == SDL_SCANCODE_UNKNOWN) {
+            nxBinds[i] = nxBinds[--nxBindCount];
+        } else {
+            nxBinds[i].sc = sc;
+            nxBinds[i].down = false;
+        }
+    } else if (sc != SDL_SCANCODE_UNKNOWN && nxBindCount < 32) {
+        nxBinds[nxBindCount++] = { axis, idx, sc, false };
+    }
+    /* The mapping wins over the menu button */
+    const char *menu = nx2_options()->menu;
+    bool maxis;
+    int midx;
+    if (menu[0] && nxButtonFromName(menu, maxis, midx)) {
+        bool taken = false;
+        for (size_t j = 0; j < nxBindCount; j++)
+            taken |= nxBinds[j].axis == maxis && nxBinds[j].idx == midx;
+        nxMenu.axis = maxis;
+        nxMenu.idx = taken ? -1 : midx;
+    }
+    return 0;
 }
 
 extern "C" int nx2_menu_take(void)

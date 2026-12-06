@@ -166,7 +166,12 @@ RB_METHOD(mkxpParseCSV);
 /* NX2 module, for switch/nx_keys.rb (the key menu). */
 #include <SDL_events.h>
 #include <SDL_timer.h>
+#include "nx2_sd.h"
 extern "C" int nx2_menu_take(void);
+extern "C" void nx2_capture_start(void);
+extern "C" void nx2_capture_stop(void);
+extern "C" const char *nx2_capture_take(void);
+extern "C" int nx2_bind_live(const char *button, const char *key);
 
 static Uint32 nx2KeyUp(Uint32, void *sc)
 {
@@ -183,6 +188,50 @@ static Uint32 nx2KeyUp(Uint32, void *sc)
 static VALUE nx2MenuRequested(VALUE)
 {
     return nx2_menu_take() ? Qtrue : Qfalse;
+}
+
+static VALUE nx2CaptureStart(VALUE)
+{
+    nx2_capture_start();
+    return Qnil;
+}
+
+static VALUE nx2CaptureStop(VALUE)
+{
+    nx2_capture_stop();
+    return Qnil;
+}
+
+/* Name of the button pressed since capture_start ("ZL"...), or nil */
+static VALUE nx2CaptureTake(VALUE)
+{
+    const char *b = nx2_capture_take();
+    return b ? rb_str_new_cstr(b) : Qnil;
+}
+
+/* Maps button to key for this game, now and in config.ini (key nil: removed) */
+static VALUE nx2Bind(VALUE, VALUE button, VALUE key)
+{
+    const char *b = StringValueCStr(button);
+    const char *k = NIL_P(key) ? NULL : StringValueCStr(key);
+    if (nx2_bind_live(b, k) != 0)
+        return Qfalse;
+    nx2_keymap_save(b, k);
+    return Qtrue;
+}
+
+/* [[button, key], ...] for this game */
+static VALUE nx2Bindings(VALUE)
+{
+    VALUE a = rb_ary_new();
+    for (size_t i = 0; i < nx2_keymap_count(); i++)
+        rb_ary_push(a, rb_ary_new3(2, rb_str_new_cstr(nx2_keymap_button(i)), rb_str_new_cstr(nx2_keymap_key(i))));
+    return a;
+}
+
+static VALUE nx2Game(VALUE)
+{
+    return rb_str_new_cstr(nx2_game());
 }
 
 /* Presses a key (SDL name: "F8", "Escape"...) for 150 ms, long enough for
@@ -246,6 +295,12 @@ static void mriBindingInit() {
         VALUE nx2 = rb_define_module("NX2");
         rb_define_module_function(nx2, "menu_requested?", RUBY_METHOD_FUNC(nx2MenuRequested), 0);
         rb_define_module_function(nx2, "press_key", RUBY_METHOD_FUNC(nx2PressKey), 1);
+        rb_define_module_function(nx2, "capture_start", RUBY_METHOD_FUNC(nx2CaptureStart), 0);
+        rb_define_module_function(nx2, "capture_stop", RUBY_METHOD_FUNC(nx2CaptureStop), 0);
+        rb_define_module_function(nx2, "capture_take", RUBY_METHOD_FUNC(nx2CaptureTake), 0);
+        rb_define_module_function(nx2, "bind", RUBY_METHOD_FUNC(nx2Bind), 2);
+        rb_define_module_function(nx2, "bindings", RUBY_METHOD_FUNC(nx2Bindings), 0);
+        rb_define_module_function(nx2, "game", RUBY_METHOD_FUNC(nx2Game), 0);
     }
 #endif
     
