@@ -1,6 +1,6 @@
---- a/src/physfs_archiver_zip.c	2026-12-06 18:38:31.718096709 +0100
-+++ b/src/physfs_archiver_zip.c	2026-12-06 18:38:31.719584951 +0100
-@@ -1736,6 +1736,18 @@
+--- a/src/physfs_archiver_zip.c
++++ b/src/physfs_archiver_zip.c
+@@ -1736,6 +1736,20 @@
      if (entry == NULL)
          return 0;
  
@@ -8,8 +8,10 @@
 +    /* mkxp-z NX: a plain file's type and size come from the central
 +     *  directory; resolving it reads its local header from the archive,
 +     *  one SD card read per file (mkxp-z's path cache stats every file:
-+     *  ~10 s for 30,000). Opening the file still resolves it. */
-+    else if (entry->resolved == ZIP_UNRESOLVED_FILE)
++     *  ~10 s for 30,000). Opening the file still resolves it. Not for
++     *  directories: those the zip has no entry for (filled in by DirTree)
++     *  are also left unresolved, and were reported as files. */
++    else if (entry->resolved == ZIP_UNRESOLVED_FILE && !entry->tree.isdir)
 +    {
 +        stat->filesize = (PHYSFS_sint64) entry->uncompressed_size;
 +        stat->filetype = PHYSFS_FILETYPE_REGULAR;
