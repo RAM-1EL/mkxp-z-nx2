@@ -98,10 +98,35 @@ module NXScreen
   end
 end
 
+# Constant redefinition warnings: Essentials games redefine thousands of
+# constants (PBMoves, PBItems... at each load, and every script again after
+# an F12 reset). Each warning was one write to the SD card: ~5,500 lines and
+# a long black screen after F12. They are counted, not written.
+module NXQuiet
+  @dropped = 0
+  class << self
+    attr_accessor :dropped
+  end
+end
+
+module Warning
+  def self.warn(msg, *args, **kw)
+    if msg.include?("already initialized constant") || msg.include?("previous definition of")
+      NXQuiet.dropped += 1
+      return nil
+    end
+    super
+  end
+end
+
 class << Graphics
   alias_method :nx_screen_update, :update
   def update(*args)
     NXScreen.check
+    if NXQuiet.dropped != @nx_quiet_logged
+      @nx_quiet_logged = NXQuiet.dropped
+      NXCompat.log("#{@nx_quiet_logged} constant redefinition warnings hidden so far")
+    end
     nx_screen_update(*args)
   end
 end
