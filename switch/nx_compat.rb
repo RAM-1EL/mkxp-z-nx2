@@ -318,8 +318,12 @@ module NXFreeze
         detail = format(" (of which %.1f ms frame limiter wait, %.1f ms buffer swap)",
                         (fs[0] - @fs0[0]) / 1000.0 / n, (fs[1] - @fs0[1]) / 1000.0 / n)
       end
-      NXCompat.log(format("speed: %.1f logic frames/s, %.1f drawn/s (x%.2f of 60); per drawn frame %.1f ms drawing%s, %.1f ms game logic",
-                          @logic / span, @drawn / span, @logic / span / 60.0,
+      # Against the game's own rate: 40 for RPG Maker XP games such as
+      # Infinite Fusion, 60 for VX Ace.
+      rate = ((Graphics.frame_rate rescue 60) || 60).to_f
+      rate = 60.0 if rate <= 0
+      NXCompat.log(format("speed: %.1f logic frames/s, %.1f drawn/s (x%.2f of the game's %d fps); per drawn frame %.1f ms drawing%s, %.1f ms game logic",
+                          @logic / span, @drawn / span, @logic / span / rate, rate.round,
                           @draw_s * 1000 / @drawn, detail, (span - @draw_s) * 1000 / @drawn))
     end
     @logic = 0
