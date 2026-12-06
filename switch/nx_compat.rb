@@ -655,6 +655,19 @@ class Thread::Queue
   alias_method :deq, :pop
 end
 
+# Object#id, Ruby 1.8's old name for object_id, removed since: Xenoverse
+# logs "PBMoves.getName(user.lastMoveUsed.id)" on an Integer when Life Orb
+# triggers, a NoMethodError box in battle. Answered through method_missing
+# (not a real method: respond_to?(:id) stays as Ruby 3 has it) and only for
+# Ruby 1.8 games.
+module NXObjectId
+  def method_missing(name, *args, &blk)
+    return object_id if name == :id && args.empty? && !blk && !NXCompat.ruby3_game?
+    super
+  end
+end
+Object.include(NXObjectId)
+
 # DLLs some games load through Win32API that have no Switch equivalent.
 # Pokemon Uranium (Nuri Yuri's scripts) raises LoadError unless "RGSS
 # Linker.dll" initialises, then loads "RGSS FmodEx.dll" through it and plays
