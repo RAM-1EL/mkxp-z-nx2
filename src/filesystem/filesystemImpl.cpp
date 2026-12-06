@@ -68,8 +68,48 @@ std::string filesystemImpl::getCurrentDirectory() {
 }
 
 
+#ifdef __SWITCH__
+/* "game:/a/../b" -> "game:/b". std::filesystem calls a device path
+ * relative (no leading slash) and put the current folder, itself
+ * "game:/", in front: System.data_directory became "game:/game:/", and
+ * Infinite Fusion's data_directory + "keybindings.mkxp1" an invalid path.
+ * A trailing slash is kept, as for SDL_GetPrefPath's paths on PC. */
+static std::string nxNormalizeDevicePath(const char *path, bool absolute)
+{
+    std::string in(path);
+    for (char &c : in)
+        if (c == '\\')
+            c = '/';
+    size_t colon = in.find(':');
+    size_t slash = in.find('/');
+    if (colon == std::string::npos || (slash != std::string::npos && slash < colon)) {
+        if (!absolute || (!in.empty() && in[0] == '/'))
+            return "";
+        std::string cwd = fs::current_path().string();
+        if (cwd.find(':') == std::string::npos)
+            return "";
+        if (!cwd.empty() && cwd.back() != '/')
+            cwd += '/';
+        in = cwd + in;
+        colon = in.find(':');
+    }
+    std::string rest = in.substr(colon + 1);
+    size_t lead = rest.find_first_not_of('/');
+    rest = "/" + (lead == std::string::npos ? std::string() : rest.substr(lead));
+    std::string norm = fs::path(rest).lexically_normal().string();
+    return in.substr(0, colon + 1) + norm;
+}
+#endif
+
 std::string filesystemImpl::normalizePath(const char *path, bool preferred, bool absolute) {
     fs::path stdPath(path);
+#ifdef __SWITCH__
+    {
+        std::string dev = nxNormalizeDevicePath(path, absolute);
+        if (!dev.empty())
+            return dev;
+    }
+#endif
     
     if (!stdPath.is_absolute() && absolute)
         stdPath = fs::current_path() / stdPath;

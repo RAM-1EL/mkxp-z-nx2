@@ -163,6 +163,14 @@ struct ChildPrivate
 };
 
 // FIXME make this class use proper RGSS classes again
+/* Switch native: set_pixel batches its texture uploads (see
+ * BitmapPrivate::deferPixel in bitmap.cpp). */
+#if defined(__SWITCH__) && !defined(MKXPZ_RETRO)
+#define NX_DEFER_PIXELS 1
+#else
+#define NX_DEFER_PIXELS 0
+#endif
+
 class Bitmap : public Disposable
 {
 	friend struct BitmapPrivate;
@@ -339,6 +347,13 @@ public:
 	void taintArea(const IntRect &rect);
 
 	sigslot::signal<> modified;
+#if NX_DEFER_PIXELS
+protected:
+	/* Hides Disposable's: also uploads pixels set_pixel left pending, so
+	 * every other method sees the texture up to date. */
+	void guardDisposed(Exception &exception) const;
+public:
+#endif
 #ifdef MKXPZ_RETRO
 	const uint64_t id; // Globally unique nonzero ID for this bitmap, for change detection during save state deserialization
 	bool deserModified;

@@ -41,18 +41,18 @@ void nx_cpu_boost(int on)
 	fprintf(stderr, "[nx] cpu boost %s: rc 0x%x\n", on ? "on" : "off", rc);
 }
 
-/* Memory for nx_trace.rb's perf lines (leaks over a long session): bytes
- * malloc has handed out (mallinfo), and the process's total. The system's
- * own "used" counts the whole heap newlib reserves at startup, so it read
- * 9116 of 9120 MB from the first frame. Read-only queries. */
-#include <malloc.h>
+/* Memory for nx_trace.rb's perf lines (leaks over a long session): bytes of
+ * the heap in use and its size. libounce's malloc is mimalloc, which
+ * newlib's mallinfo does not see (it read 0), and the system's "used" counts
+ * the whole heap from startup; libounce's heap.h reports mimalloc's heap
+ * (free space is a lower bound, so "used" is slightly high). Read-only. */
+#include <switch2/memory/heap.h>
 int nx2_mem_info(unsigned long long *used, unsigned long long *total)
 {
-	u64 t = 0;
-	if (R_FAILED(svcGetInfo(&t, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0)))
+	u64 t = heapGetTotalSize(), f = heapGetFreeSize();
+	if (!t)
 		return -1;
-	struct mallinfo mi = mallinfo();
-	*used = (unsigned long long)mi.uordblks;
+	*used = t > f ? t - f : 0;
 	*total = t;
 	return 0;
 }

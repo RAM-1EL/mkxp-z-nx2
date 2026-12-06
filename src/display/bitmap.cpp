@@ -406,8 +406,55 @@ struct BitmapPrivate
     }
     
     TEXFBO &getGLTypes() {
+#if NX_DEFER_PIXELS
+        flushPixels();
+#endif
         return (animation.enabled) ? animation.currentFrame().gl : gl;
     }
+
+#if NX_DEFER_PIXELS
+    /* set_pixel on Switch: one glTexSubImage per pixel goes through zink to
+     * Vulkan and costs tens of microseconds; Infinite Fusion mirrors its
+     * title screen sprites pixel by pixel (~80,000 set_pixel, 4 s of
+     * freeze). While the CPU copy (surface) exists, set_pixel writes there
+     * and widens this area, uploaded once before anything else uses the
+     * texture: any Bitmap method (Bitmap::guardDisposed), drawing it
+     * (getGLTypes, bindTexture, bindFBO) or dropping the surface. */
+    IntRect pendingPx;
+    bool hasPendingPx = false;
+
+    void deferPixel(int x, int y)
+    {
+        if (!hasPendingPx) {
+            pendingPx = IntRect(x, y, 1, 1);
+            hasPendingPx = true;
+            return;
+        }
+        int x2 = std::max(pendingPx.x + pendingPx.w, x + 1);
+        int y2 = std::max(pendingPx.y + pendingPx.h, y + 1);
+        pendingPx.x = std::min(pendingPx.x, x);
+        pendingPx.y = std::min(pendingPx.y, y);
+        pendingPx.w = x2 - pendingPx.x;
+        pendingPx.h = y2 - pendingPx.y;
+    }
+
+    void flushPixels()
+    {
+        if (!hasPendingPx)
+            return;
+        hasPendingPx = false;
+        if (!surface)
+            return;
+        const IntRect r = pendingPx;
+        std::vector<uint32_t> buf((size_t)r.w * r.h);
+        for (int row = 0; row < r.h; row++)
+            memcpy(&buf[(size_t)row * r.w],
+                   (const uint8_t *)surface->pixels + (size_t)(r.y + row) * surface->pitch + (size_t)r.x * 4,
+                   (size_t)r.w * 4);
+        TEX::bind(gl.tex);
+        TEX::uploadSubImage(r.x, r.y, r.w, r.h, buf.data(), GL_RGBA);
+    }
+#endif
     
     void prepare()
     {
@@ -517,6 +564,9 @@ struct BitmapPrivate
     
     void bindTexture(ShaderBase &shader, bool substituteLoresSize = true)
     {
+#if NX_DEFER_PIXELS
+        flushPixels();
+#endif
         if (selfHires) {
             selfHires->bindTex(shader, substituteLoresSize);
             return;
@@ -543,6 +593,9 @@ struct BitmapPrivate
     
     void bindFBO()
     {
+#if NX_DEFER_PIXELS
+        flushPixels();
+#endif
         FBO::bind((animation.enabled) ? animation.currentFrame().gl.fbo : gl.fbo);
     }
     
@@ -618,6 +671,10 @@ struct BitmapPrivate
     
     void onModified(bool freeSurface = true)
     {
+#if NX_DEFER_PIXELS
+        if (freeSurface)
+            flushPixels();
+#endif
         if (surface && freeSurface)
         {
 #ifdef MKXPZ_RETRO
@@ -3525,7 +3582,12 @@ void Bitmap::createSurface() const
 
 Color Bitmap::getPixel(Exception &exception, int x, int y) const
 {
+#if NX_DEFER_PIXELS
+    /* Reads the CPU copy, which holds the pending pixels: no upload. */
+    GUARD_V(Color(), Disposable::guardDisposed(exception));
+#else
     GUARD_V(Color(), guardDisposed(exception));
+#endif
     
     GUARD_ANIMATED(Color());
     
@@ -3604,7 +3666,19 @@ Color Bitmap::getPixel(Exception &exception, int x, int y) const
 
 void Bitmap::setPixel(Exception &exception, int x, int y, const Color &color)
 {
+#if NX_DEFER_PIXELS
+    /* Not this class's guardDisposed: it would upload the pending pixels on
+     * every call. */
+    GUARD(Disposable::guardDisposed(exception));
+#else
     GUARD(guardDisposed(exception));
+#endif
+#ifdef __SWITCH__
+    /* RGSS ignores a pixel outside the bitmap; the cached surface write
+     * below had no bounds check (memory corruption). */
+    if (x < 0 || y < 0 || x >= width() || y >= height())
+        return;
+#endif
     
     GUARD_ANIMATED();
     
@@ -3634,6 +3708,11 @@ void Bitmap::setPixel(Exception &exception, int x, int y, const Color &color)
         (uint8_t) clamp<double>(color.alpha, 0, 255)
     };
     
+#if NX_DEFER_PIXELS
+    if (!p->megaSurface && p->surface && !p->animation.enabled)
+        p->deferPixel(x, y);
+    else
+#endif
     if (!p->megaSurface)
     {
         TEX::bind(p->gl.tex);
@@ -4971,6 +5050,15 @@ TEXFBO &Bitmap::getGLTypes() const
 {
     return p->getGLTypes();
 }
+
+#if NX_DEFER_PIXELS
+void Bitmap::guardDisposed(Exception &exception) const
+{
+    Disposable::guardDisposed(exception);
+    if (p)
+        p->flushPixels();
+}
+#endif
 
 SDL_Surface *Bitmap::surface() const
 {
