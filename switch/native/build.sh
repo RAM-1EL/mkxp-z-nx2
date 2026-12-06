@@ -34,6 +34,16 @@ lib() {
 			echo "applied $(basename "$p")"
 		done
 	fi
+	if [ -d subprojects/libsndfile/src ]; then
+		for p in "$REPO"/switch/patches/libsndfile-*.patch; do
+			[ -e "$p" ] || continue
+			if (cd subprojects/libsndfile && git apply --reverse --check "$p" 2>/dev/null); then
+				continue
+			fi
+			(cd subprojects/libsndfile && git apply "$p")
+			echo "applied $(basename "$p")"
+		done
+	fi
 	if [ ! -f "$OUT/build.ninja" ] || [ "${1:-}" = reconf ]; then
 		meson setup --wipe "$OUT" --cross-file "$HERE/meson-switch2-native.txt" \
 			--buildtype=release -Doptimization=3 -Ddefault_library=static \

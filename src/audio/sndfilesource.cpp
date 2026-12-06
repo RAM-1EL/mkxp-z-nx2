@@ -32,6 +32,13 @@ SF_VIRTUAL_IO sfvirtual = {
 #ifdef MKXPZ_RETRO
 		return (sf_count_t)std::max((PHYSFS_sint64)0, PHYSFS_fileLength(((struct FileSystem::File *)handle)->get_read()));
 #else
+#ifdef __SWITCH__
+		/* The archive knows the size: seeking to the end of a deflated
+		 * zip entry (a .mkxpz) decompresses the whole file first. */
+		Sint64 known = SDL_RWsize((SDL_RWops *)handle);
+		if (known >= 0)
+			return (sf_count_t)known;
+#endif
 		Sint64 size = 0;
 		Sint64 pos = SDL_RWtell((SDL_RWops *)handle);
 		if (pos >= 0) {

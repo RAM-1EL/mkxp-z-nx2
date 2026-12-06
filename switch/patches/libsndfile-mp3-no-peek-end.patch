@@ -1,0 +1,31 @@
+--- a/src/mpeg_decode.c
++++ b/src/mpeg_decode.c
+@@ -550,6 +550,14 @@
+ #if MPG123_API_VERSION >= 45
+ 	mpg123_param (pmp3d->pmh, MPG123_ADD_FLAGS, MPG123_NO_FRANKENSTEIN, 1.0) ;
+ #endif
++#ifdef __SWITCH__
++	/* mkxp-z NX: no seek to the end of the file for ID3v1/APE tags. In a
++	** deflated zip entry (a .mkxpz), seeking there decompresses the whole
++	** file: 0.25 to 0.65 s at every music start on the Switch. The size is
++	** given below instead, from the archive's directory. */
++	if (!psf->is_pipe)
++		mpg123_param (pmp3d->pmh, MPG123_ADD_FLAGS, MPG123_NO_PEEK_END, 1.0) ;
++#endif
+ 
+ 	/*
+ 	** Need to pass the first MPEG frame to libmpg123, but that frame was read
+@@ -582,6 +590,13 @@
+ 	{	psf_log_printf (psf, "mpg123 could not open the file: %s\n", mpg123_plain_strerror (error)) ;
+ 		return SFE_BAD_FILE ;
+ 		} ;
++#ifdef __SWITCH__
++	if (!psf->is_pipe)
++	{	sf_count_t len = psf_get_filelen (psf) - psf->fileoffset ;
++		if (len > 0)
++			mpg123_set_filesize (pmp3d->pmh, (off_t) len) ;
++		} ;
++#endif
+ 
+ 	if (mpeg_dec_fill_sfinfo (psf, pmp3d->pmh, &psf->sf) != MPG123_OK)
+ 	{	psf_log_printf (psf, "Cannot get MPEG decoder configuration: %s\n", mpg123_plain_strerror (error)) ;
