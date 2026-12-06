@@ -20,7 +20,7 @@ BUILD		:=	build
 
 ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
 LDFLAGS	=	-specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map -Wl,--gc-sections \
-		-Wl,--wrap=open -Wl,--wrap=read -Wl,--wrap=lseek -Wl,--wrap=close -Wl,--wrap=svcSetThreadPriority
+		-Wl,--wrap=open -Wl,--wrap=read -Wl,--wrap=lseek -Wl,--wrap=close -Wl,--wrap=threadCreate
 GLUE	:=	$(BUILD)/nx_glue.o $(BUILD)/nx_gamefs.o $(BUILD)/nx2_sd.o $(BUILD)/iobuf.o $(BUILD)/nx_preload_rb.o
 GLUE_CFLAGS	:=	-g -O2 -Wall $(ARCH) -D__SWITCH__ -I$(LIBNX)/include -I$(TOPDIR)/../../subprojects/libretro-common/include \
 		-I$(TOPDIR)/../../subprojects/physfs/src -I$(TOPDIR)/..

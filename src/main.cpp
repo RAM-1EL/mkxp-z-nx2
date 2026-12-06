@@ -141,6 +141,7 @@ extern "C" unsigned int nx_compat_rb_len, nx_trace_rb_len, nx_keys_rb_len, win32
 
 #ifdef __SWITCH__
 extern "C" void nx2_rgss_thread_core(void);
+extern "C" void nx2_main_thread_core(void);
 #endif
 
 int rgssThreadFun(void *userdata) {
@@ -270,6 +271,7 @@ int main(int argc, char *argv[]) {
     rename(NX2_LOGS "/mkxp-err.log", NX2_LOGS "/mkxp-err-prev.log");
     freopen(NX2_LOGS "/mkxp.log", "w", stdout);
     freopen(NX2_LOGS "/mkxp-err.log", "w", stderr);
+    nx2_main_thread_core();
     setvbuf(stdout, NULL, _IOLBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
     printf("mkxp-z NX2 starting (built " __DATE__ " " __TIME__ ")\n");

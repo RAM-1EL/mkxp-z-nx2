@@ -88,8 +88,7 @@ module NXCompat
   # Infinite Fusion reads its 6.6 MB sprite credits CSV (250,000 lines)
   # again on every call of map_alt_sprite_letters_for_pokemon, ~1 s on the
   # Switch at each map change. Same answers from a search of the file kept
-  # in memory (~4 ms on a PC). The first call is checked
-  # against the game's own method; any difference puts the game's back.
+  # in memory (~4 ms on a PC).
   module AltSprites
     @data = nil
     @stamp = nil
@@ -98,9 +97,13 @@ module NXCompat
     # changes. Parsing it into an index cost ~1 s on a PC, ~10 s here.
     def self.data(path)
       stamp = [File.size(path), File.mtime(path)]
-      return @data if @data && stamp == @stamp
+      return @data if !@data.nil? && stamp == @stamp
       @stamp = stamp
       @data = File.binread(path)
+      # A line starting with whitespace (the game strips it) would be
+      # missed: then the game's method answers.
+      @data = false if @data.match?(/^[ \t\v\f\r]/n)
+      @data
     end
 
     # nil: let the game's method answer (names ending in a letter or empty).
@@ -109,9 +112,10 @@ module NXCompat
     def self.lookup(name)
       return nil unless name.is_a?(String) && name =~ /[^a-zA-Z]\z/
       path = ::Settings::CREDITS_FILE_PATH
-      re = /^#{Regexp.escape(name.b)}[a-zA-Z]*(?:,|\r?$)[^\n]*/n
+      return nil unless (d = data(path))
+      re = /^#{Regexp.escape(name.b)}[a-zA-Z]*(?:,|\s*$)[^\n]*/n
       ret = {}
-      data(path).scan(re) do |line|
+      d.scan(re) do |line|
         row = line.force_encoding(Encoding::UTF_8).strip.split(",")
         sprite_name = row[0]
         next unless sprite_name&.start_with?(name)
@@ -127,26 +131,14 @@ module NXCompat
     end
   end
 
+  # No check against the game's method at run time (it cost ~1 s at the
+  # first call): host-tested on the user's file, same answers for every name.
   def self.fix_alt_sprites(mod)
-    return if @alt_off || !defined?(::Settings::CREDITS_FILE_PATH)
+    return unless defined?(::Settings::CREDITS_FILE_PATH)
     orig = mod.instance_method(:map_alt_sprite_letters_for_pokemon)
-    checked = false
     mod.send(:define_method, :map_alt_sprite_letters_for_pokemon) do |name|
       fast = (AltSprites.lookup(name) rescue nil)
-      next orig.bind(self).call(name) unless fast
-      unless checked
-        checked = true
-        slow = orig.bind(self).call(name)
-        if slow != fast
-          NXCompat.log("alt sprites index differs for #{name.inspect}, using the game's method")
-          NXCompat.instance_variable_set(:@alt_off, true)
-          mod.send(:define_method, :map_alt_sprite_letters_for_pokemon, orig)
-          mod.send(:private, :map_alt_sprite_letters_for_pokemon)
-          next slow
-        end
-        NXCompat.log("alt sprites index checked (#{name.inspect}: #{fast.size} entries)")
-      end
-      fast
+      fast || orig.bind(self).call(name)
     end
     mod.send(:private, :map_alt_sprite_letters_for_pokemon)
   end
@@ -264,6 +256,35 @@ module Warning
   end
 end
 
+# Freezes without the trace: the first frame and every gap of a second or
+# more between two frames, in seconds of the same clock as the "[nx]" lines
+# of mkxp-err.log (t=...). One clock read per frame.
+module NXFreeze
+  @last = nil
+  @n = 0
+  def self.now
+    Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  rescue Exception
+    nil
+  end
+  NXCompat.log(format("scripts start at t=%.3f", now || 0))
+
+  def self.frame
+    t = now
+    return unless t
+    if @last.nil?
+      NXCompat.log(format("first frame at t=%.3f", t))
+    elsif t - @last >= 1.0 && @n < 200
+      @n += 1
+      where = ((::Thread.current.backtrace || [])[3, 2] || []).join(" < ")[0, 200]
+      NXCompat.log(format("freeze %.1f s before t=%.3f (frame %d) at %s", t - @last, t,
+                          (Graphics.frame_count rescue -1), where))
+    end
+    @last = t
+  rescue Exception
+  end
+end
+
 class << Graphics
   alias_method :nx_screen_update, :update
   def update(*args)
@@ -273,6 +294,7 @@ class << Graphics
       return NXThreads.yield_from(t, 0.0)
     end
     NXScreen.check
+    NXFreeze.frame
     if NXQuiet.dropped != @nx_quiet_logged
       @nx_quiet_logged = NXQuiet.dropped
       NXCompat.log("#{@nx_quiet_logged} constant redefinition warnings hidden so far")
