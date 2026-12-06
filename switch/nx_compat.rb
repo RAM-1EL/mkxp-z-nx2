@@ -1009,10 +1009,13 @@ module NXRequire
   def require(name)
     super
   rescue LoadError
+    # Libraries replaced here first: the game's own copies (Reborn's
+    # stdlib/rubygems.rb, socket.rb) need what this Ruby lacks (rbconfig,
+    # the socket extension).
+    return true if NXCompat.require_fallback(name.to_s)
     r = NXCompat.require_from_relative_paths(name.to_s)
-    return r unless r.nil?
-    raise unless NXCompat.require_fallback(name.to_s)
-    true
+    raise if r.nil?
+    r
   end
 
   # As Ruby's: the path is taken from the calling file's folder.
@@ -1041,8 +1044,15 @@ module NXCompat
     return false if @rel_loaded[path]
     @rel_loaded[path] = true
     $LOADED_FEATURES << path
+    begin
+      eval(File.read(path), TOPLEVEL_BINDING, path)
+    rescue Exception
+      # As require: a file that fails to load isn't counted as loaded.
+      @rel_loaded.delete(path)
+      $LOADED_FEATURES.delete(path)
+      raise
+    end
     log("loaded #{path} from the game's folder (Ruby's own lookup missed it)")
-    eval(File.read(path), TOPLEVEL_BINDING, path)
     true
   end
 
