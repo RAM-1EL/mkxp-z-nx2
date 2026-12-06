@@ -500,6 +500,8 @@ void EventThread::process(RGSSThreadData &rtData)
                             int drwW, drwH;
                             SDL_GetWindowSize(win, &winW, &winH);
                             SDL_GL_GetDrawableSize(win, &drwW, &drwH);
+                            fprintf(stderr, "[nx] window resize request %dx%d: kept %dx%d\n",
+                                    event.window.data1, event.window.data2, winW, winH);
                             windowSizeMsg.post(Vec2i(winW, winH));
                             drawableSizeMsg.post(Vec2i(drwW, drwH));
                         }

@@ -1258,7 +1258,7 @@ struct GraphicsPrivate {
         {
             /* Display bring-up: what GL and EGL really draw into */
             static int logged;
-            if (logged < 3 || frameCount == 600) {
+            if (logged < 3 || frameCount % 400 == 0) {
                 logged++;
                 GLint vp[4] = {0};
                 glGetIntegerv(GL_VIEWPORT, vp);
@@ -1267,9 +1267,9 @@ struct GraphicsPrivate {
                 EGLSurface es = eglGetCurrentSurface(EGL_DRAW);
                 eglQuerySurface(ed, es, EGL_WIDTH, &ew);
                 eglQuerySurface(ed, es, EGL_HEIGHT, &eh);
-                fprintf(stderr, "[nx] frame %llu: viewport %d,%d %dx%d, EGL surface %dx%d, win %dx%d, game at %d,%d %dx%d\n",
+                fprintf(stderr, "[nx] frame %llu: viewport %d,%d %dx%d, EGL surface %dx%d, win %dx%d, game %dx%d at %d,%d %dx%d\n",
                         (unsigned long long)frameCount, vp[0], vp[1], vp[2], vp[3], ew, eh,
-                        winSize.x, winSize.y, scOffset.x, scOffset.y, scSize.x, scSize.y);
+                        winSize.x, winSize.y, scRes.x, scRes.y, scOffset.x, scOffset.y, scSize.x, scSize.y);
             }
         }
 #endif
@@ -1884,6 +1884,10 @@ void Graphics::resizeScreen(int width, int height, bool resizeWindow) {
     }
 
     Vec2i size(width, height);
+#ifdef __SWITCH__
+    fprintf(stderr, "[nx] resize_screen %dx%d (was %dx%d), window resize %d\n",
+            width, height, p->scRes.x, p->scRes.y, (int)resizeWindow);
+#endif
     
     if (p->scRes == size && p->scResLores == sizeLores)
         return;
