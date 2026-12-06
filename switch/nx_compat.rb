@@ -684,31 +684,41 @@ module NXFmod
   end
 end
 
+# Hooked on Win32API.new, not on #initialize: win32_wrap.rb and
+# kgl2_wrap.rb alias #initialize after this file runs, and an alias taken
+# under a prepended module calls back into it (endless recursion).
+class NXFakeWin32
+  def initialize(f)
+    @f = f
+  end
+
+  def call(*args)
+    @f.call(*args)
+  end
+  alias_method :Call, :call
+end
+
 module NXWin32
   FAKE = {
     "rgss linker:rgsslinker_initialize" => ->(*) { 1 },
     "rgss fmodex:init_fmodex" => ->(*) { NXFmod.install; 0 },
   }
 
-  def initialize(dll, func, *rest)
+  def new(dll, func, *rest, &blk)
     key = "#{File.basename(dll.to_s).sub(/\.dll\z/i, "")}:#{func}".downcase
     if (f = FAKE[key])
-      @nx_fake = f
       NXCompat.log("Win32API #{dll}:#{func} simulated")
-      return
+      return NXFakeWin32.new(f)
     end
-    super
-  rescue NameError
-    @nx_fake = ->(*) { 0 }
-    NXCompat.log("Win32API #{dll}:#{func} unavailable, answers 0")
+    begin
+      super
+    rescue NameError => e
+      raise if e.is_a?(NoMethodError)
+      NXCompat.log("Win32API #{dll}:#{func} unavailable, answers 0")
+      NXFakeWin32.new(->(*) { 0 })
+    end
   end
-
-  def call(*args)
-    return @nx_fake.call(*args) if @nx_fake
-    super
-  end
-  alias_method :Call, :call
 end
-Win32API.prepend(NXWin32) if defined?(Win32API)
+Win32API.singleton_class.prepend(NXWin32) if defined?(Win32API)
 
 NXCompat.log("loaded")
