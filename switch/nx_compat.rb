@@ -282,7 +282,51 @@ module NXFreeze
                           (Graphics.frame_count rescue -1), bt[0, 3].join(" < ")[0, 300]))
     end
     @last = t
+    speed(t)
   rescue Exception
+  end
+
+  # Fast forward (Infinite Fusion's "Spped Up.rb" and the like) runs the
+  # game's logic several times per drawn frame: Input.update counts logic
+  # frames, this method drawn ones. Logged every 2 s while logic runs at
+  # least 1.3x faster than drawing, with the time spent drawing (inside
+  # Graphics.update, wait for the next frame included) against the rest.
+  @logic = 0
+  @drawn = 0
+  @draw_s = 0.0
+  @win = nil
+  @nspeed = 0
+  def self.logic_tick
+    @logic += 1
+  end
+
+  def self.draw_time(s)
+    @draw_s += s
+  end
+
+  def self.speed(t)
+    @drawn += 1
+    @win ||= t
+    span = t - @win
+    return if span < 2.0
+    if @logic >= @drawn * 1.3 && @nspeed < 200
+      @nspeed += 1
+      NXCompat.log(format("speed: %.1f logic frames/s, %.1f drawn/s (x%.2f of 60); per drawn frame %.1f ms drawing, %.1f ms game logic",
+                          @logic / span, @drawn / span, @logic / span / 60.0,
+                          @draw_s * 1000 / @drawn, (span - @draw_s) * 1000 / @drawn))
+    end
+    @logic = 0
+    @drawn = 0
+    @draw_s = 0.0
+    @win = t
+  end
+end
+
+class << Input
+  alias_method :nx_speed_input_update, :update
+  def update(*args)
+    NXFreeze.logic_tick
+    nx_speed_input_update(*args)
   end
 end
 
@@ -300,7 +344,9 @@ class << Graphics
       @nx_quiet_logged = NXQuiet.dropped
       NXCompat.log("#{@nx_quiet_logged} constant redefinition warnings hidden so far")
     end
+    t0 = NXFreeze.now
     ret = nx_screen_update(*args)
+    NXFreeze.draw_time(NXFreeze.now - t0) if t0
     NXThreads.tick
     ret
   end
