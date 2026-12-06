@@ -34,7 +34,39 @@ static char game_cwd[PATH_MAX] = "/";
 typedef struct {
 	PHYSFS_File *pf; /* read from the archive or overlay */
 	int fd;          /* or written in the overlay */
+	char *mem;       /* or the whole file in memory, see to_mem() */
+	size_t len, pos;
 } gfile;
+
+/* PhysFS seeks back in a compressed zip entry by inflating it again from
+ * its start, and games seek back a lot: Essentials' readItemList and
+ * pbGetSpeciesData jump between an index and its records, which turned
+ * Xenoverse's 104 KB items.dat into 3.5 s of loading. On the first seek back
+ * the file is read once into memory and served from there. */
+#define MEM_MAX (32 << 20)
+
+static int to_mem(gfile *f)
+{
+	PHYSFS_sint64 l = PHYSFS_fileLength(f->pf);
+	if (l < 0 || l > MEM_MAX)
+		return -1;
+	char *m = malloc(l ? (size_t)l : 1);
+	if (!m)
+		return -1;
+	PHYSFS_sint64 at = PHYSFS_tell(f->pf);
+	if (!PHYSFS_seek(f->pf, 0) || PHYSFS_readBytes(f->pf, m, (PHYSFS_uint64)l) != l) {
+		free(m);
+		if (at >= 0)
+			PHYSFS_seek(f->pf, (PHYSFS_uint64)at);
+		return -1;
+	}
+	PHYSFS_close(f->pf);
+	f->pf = NULL;
+	f->mem = m;
+	f->len = (size_t)l;
+	f->pos = at > 0 ? (size_t)at : 0;
+	return 0;
+}
 
 typedef struct {
 	char **list;
@@ -410,6 +442,8 @@ static int g_open(struct _reent *r, void *fs, const char *path, int flags, int m
 	char p[PATH_MAX], rp[PATH_MAX];
 	f->pf = NULL;
 	f->fd = -1;
+	f->mem = NULL;
+	f->len = f->pos = 0;
 	if (norm(path, p, sizeof(p))) {
 		r->_errno = ENAMETOOLONG;
 		return -1;
@@ -464,7 +498,10 @@ static int g_open(struct _reent *r, void *fs, const char *path, int flags, int m
 static int g_close(struct _reent *r, void *fs)
 {
 	gfile *f = fs;
-	if (f->pf)
+	if (f->mem) {
+		free(f->mem);
+		f->mem = NULL;
+	} else if (f->pf)
 		PHYSFS_close(f->pf);
 	else if (f->fd >= 0 && close(f->fd) != 0) {
 		r->_errno = errno;
@@ -476,6 +513,14 @@ static int g_close(struct _reent *r, void *fs)
 static ssize_t g_read(struct _reent *r, void *fs, char *ptr, size_t len)
 {
 	gfile *f = fs;
+	if (f->mem) {
+		size_t n = f->pos < f->len ? f->len - f->pos : 0;
+		if (n > len)
+			n = len;
+		memcpy(ptr, f->mem + f->pos, n);
+		f->pos += n;
+		return (ssize_t)n;
+	}
 	if (f->pf) {
 		PHYSFS_sint64 n = PHYSFS_readBytes(f->pf, ptr, len);
 		if (n < 0) {
@@ -493,7 +538,7 @@ static ssize_t g_read(struct _reent *r, void *fs, char *ptr, size_t len)
 static ssize_t g_write(struct _reent *r, void *fs, const char *ptr, size_t len)
 {
 	gfile *f = fs;
-	if (f->pf) {
+	if (f->pf || f->mem) {
 		r->_errno = EBADF;
 		return -1;
 	}
@@ -506,13 +551,28 @@ static ssize_t g_write(struct _reent *r, void *fs, const char *ptr, size_t len)
 static off_t g_seek(struct _reent *r, void *fs, off_t pos, int dir)
 {
 	gfile *f = fs;
+	if (f->mem) {
+		off_t base = dir == SEEK_CUR ? (off_t)f->pos : dir == SEEK_END ? (off_t)f->len : 0;
+		off_t to = base + pos;
+		if (to < 0 || (dir != SEEK_SET && dir != SEEK_CUR && dir != SEEK_END)) {
+			r->_errno = EINVAL;
+			return -1;
+		}
+		f->pos = (size_t)to;
+		return to;
+	}
 	if (f->pf) {
 		PHYSFS_sint64 base = 0;
+		PHYSFS_sint64 cur = PHYSFS_tell(f->pf);
 		if (dir == SEEK_CUR)
-			base = PHYSFS_tell(f->pf);
+			base = cur;
 		else if (dir == SEEK_END)
 			base = PHYSFS_fileLength(f->pf);
 		PHYSFS_sint64 to = base + pos;
+		if (to >= 0 && to < cur && to_mem(f) == 0) {
+			f->pos = (size_t)to;
+			return (off_t)to;
+		}
 		if (to < 0 || !PHYSFS_seek(f->pf, (PHYSFS_uint64)to)) {
 			r->_errno = EINVAL;
 			return -1;
@@ -528,12 +588,12 @@ static off_t g_seek(struct _reent *r, void *fs, off_t pos, int dir)
 static int g_fstat(struct _reent *r, void *fs, struct stat *st)
 {
 	gfile *f = fs;
-	if (f->pf) {
+	if (f->pf || f->mem) {
 		memset(st, 0, sizeof(*st));
 		st->st_mode = S_IFREG | 0666;
 		st->st_nlink = 1;
 		st->st_blksize = 4096;
-		PHYSFS_sint64 l = PHYSFS_fileLength(f->pf);
+		PHYSFS_sint64 l = f->mem ? (PHYSFS_sint64)f->len : PHYSFS_fileLength(f->pf);
 		st->st_size = l > 0 ? l : 0;
 		return 0;
 	}
@@ -863,11 +923,11 @@ size_t nx_game_list(char **out, size_t max)
 	for (size_t i = 0; i < count; i++) {
 		char path[PATH_MAX];
 		struct stat st;
-		snprintf(path, sizeof(path), "%s/%s", games, names[i]);
 		int ok = 0;
-		if (stat(path, &st) == 0) {
+		if ((size_t)snprintf(path, sizeof(path), "%s/%s", games, names[i]) < sizeof(path) &&
+		    stat(path, &st) == 0) {
 			if (S_ISDIR(st.st_mode)) {
-				char ini[PATH_MAX];
+				char ini[PATH_MAX + 16];
 				snprintf(ini, sizeof(ini), "%s/Game.ini", path);
 				ok = stat(ini, &st) == 0;
 				if (!ok)
