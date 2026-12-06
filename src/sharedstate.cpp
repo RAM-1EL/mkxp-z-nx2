@@ -159,6 +159,24 @@ struct SharedStatePrivate
 
 		for (size_t i = 0; i < config.patches.size(); ++i)
 		{
+#ifdef __SWITCH__
+			/* mkxp.json "patches" (Pokemon Reborn: ["patch"]) are folders
+			 * beside the game on desktop, mounted above it. Here the game
+			 * is game:/ (a folder or a .mkxpz, which keeps no empty
+			 * folder): a relative patch is looked for there and put first
+			 * in the search path; one that isn't there is skipped, where
+			 * desktop's exception ended the program before Ruby started. */
+			std::string patch = config.patches[i];
+			if (nx_gamefs_mounted() && !patch.empty() && patch[0] != '/' &&
+			    patch.find(':') == std::string::npos)
+				patch = "game:/" + patch;
+			if (PHYSFS_mount(patch.c_str(), NULL, 0))
+				Debug() << "[nx] patch folder mounted:" << patch;
+			else
+				Debug() << "[nx] patch folder skipped:" << patch << "("
+				        << PHYSFS_getErrorByCode(PHYSFS_getLastErrorCode()) << ")";
+			continue;
+#endif
 			Exception e;
 			fileSystem.addPath(e, config.patches[i].c_str());
 			if (e.is_error())
