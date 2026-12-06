@@ -660,13 +660,44 @@ end
 # triggers, a NoMethodError box in battle. Answered through method_missing
 # (not a real method: respond_to?(:id) stays as Ruby 3 has it) and only for
 # Ruby 1.8 games.
+# Object#type (the object's class) and String#each (its lines) went the
+# same way, answered alike.
 module NXObjectId
   def method_missing(name, *args, &blk)
-    return object_id if name == :id && args.empty? && !blk && !NXCompat.ruby3_game?
+    if args.empty? && !NXCompat.ruby3_game?
+      return object_id if name == :id && !blk
+      return self.class if name == :type && !blk
+      return each_line(&blk) if name == :each && is_a?(String)
+    end
     super
   end
 end
 Object.include(NXObjectId)
+
+# Other Ruby 1.8 methods old games call, absent from Ruby 3 (no Ruby 3
+# method of the same name to clash with):
+# - Thread.critical / critical= (Pokemon Uranium's WeakRef and Audio): no
+#   thread switch can happen mid-Ruby-code here anyway; the flag is kept.
+# - Array#nitems, the number of non-nil elements (Uranium's PC boxes).
+unless Thread.respond_to?(:critical)
+  class << Thread
+    def critical
+      @nx_critical || false
+    end
+
+    def critical=(v)
+      @nx_critical = v ? true : false
+    end
+  end
+end
+
+class Array
+  unless method_defined?(:nitems)
+    def nitems
+      count { |x| !x.nil? }
+    end
+  end
+end
 
 # Ruby 1.8 regexps written byte by byte for UTF-8 text (Pokemon Uranium's
 # CJK Utilities: /\xef\xbc[\x90-\x99]/ for full-width digits), which Ruby
