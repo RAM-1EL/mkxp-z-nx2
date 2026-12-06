@@ -1234,8 +1234,52 @@ static int ends_with(const char *s, const char *ext)
 	return a > b && !strcasecmp(s + a - b, ext);
 }
 
+/* The game's INI in dir: Game.ini, or else another .ini with a [Game]
+ * section (Pokemon Uranium ships Uranium.ini and Uranium.rgssad, named after
+ * its Uranium.exe). Writes its name without .ini to stem; 0 if none. */
+int nx_find_game_ini(const char *dir, char *stem, size_t n)
+{
+	char path[PATH_MAX];
+	struct stat st;
+	snprintf(path, sizeof(path), "%s/Game.ini", dir);
+	if (stat(path, &st) == 0) {
+		snprintf(stem, n, "Game");
+		return 1;
+	}
+	DIR *d = opendir(dir);
+	if (!d)
+		return 0;
+	int found = 0;
+	struct dirent *e;
+	while (!found && (e = readdir(d))) {
+		size_t len = strlen(e->d_name);
+		if (len < 5 || strcasecmp(e->d_name + len - 4, ".ini") || len - 4 >= n)
+			continue;
+		if ((size_t)snprintf(path, sizeof(path), "%s/%s", dir, e->d_name) >= sizeof(path))
+			continue;
+		FILE *f = fopen(path, "rb");
+		if (!f)
+			continue;
+		char line[256];
+		while (fgets(line, sizeof(line), f)) {
+			char *l = line;
+			if ((unsigned char)l[0] == 0xEF && (unsigned char)l[1] == 0xBB && (unsigned char)l[2] == 0xBF)
+				l += 3;
+			if (!strncasecmp(l, "[Game]", 6)) {
+				memcpy(stem, e->d_name, len - 4);
+				stem[len - 4] = 0;
+				found = 1;
+				break;
+			}
+		}
+		fclose(f);
+	}
+	closedir(d);
+	return found;
+}
+
 /* The playable entries of sdmc:/mkxp/games, sorted by name: folders with a
- * Game.ini, .mkxpz and .zip archives. Returns how many (at most max), each
+ * game INI (nx_find_game_ini), .mkxpz and .zip archives. Returns how many (at most max), each
  * name malloc'd. */
 size_t nx_game_list(char **out, size_t max)
 {
@@ -1262,9 +1306,8 @@ size_t nx_game_list(char **out, size_t max)
 		if ((size_t)snprintf(path, sizeof(path), "%s/%s", games, names[i]) < sizeof(path) &&
 		    stat(path, &st) == 0) {
 			if (S_ISDIR(st.st_mode)) {
-				char ini[PATH_MAX + 16];
-				snprintf(ini, sizeof(ini), "%s/Game.ini", path);
-				ok = stat(ini, &st) == 0;
+				char stem[256];
+				ok = nx_find_game_ini(path, stem, sizeof(stem));
 				if (!ok)
 					fprintf(stderr, "gamefs: skipped %s: no Game.ini\n", path);
 			} else {

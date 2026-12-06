@@ -655,4 +655,60 @@ class Thread::Queue
   alias_method :deq, :pop
 end
 
+# DLLs some games load through Win32API that have no Switch equivalent.
+# Pokemon Uranium (Nuri Yuri's scripts) raises LoadError unless "RGSS
+# Linker.dll" initialises, then loads "RGSS FmodEx.dll" through it and plays
+# its music through the FmodEx module the DLL defines: simulated here, with
+# FmodEx's calls going to mkxp-z's own Audio functions. DLL names that are
+# not valid Ruby constants ("RGSS Linker", "./rubyscreen") made
+# win32_wrap.rb raise NameError: they answer 0 instead, as unknown ones do.
+module NXFmod
+  SOUND = Object.new
+  def SOUND.set_loop_points(*) nil end
+  def SOUND.method_missing(*) nil end
+  def SOUND.respond_to_missing?(*) true end
+
+  def self.install
+    return if Object.const_defined?(:FmodEx)
+    mod = Module.new
+    mod.define_singleton_method(:init) { |*| true }
+    %i[bgm_play bgm_fade bgm_stop bgs_play bgs_fade bgs_stop me_play me_fade me_stop se_play se_stop].each do |m|
+      next unless ::Audio.respond_to?(m)
+      orig = ::Audio.method(m)
+      mod.define_singleton_method(m) { |*a| orig.call(*a); SOUND }
+    end
+    mod.define_singleton_method(:method_missing) { |*| nil }
+    mod.define_singleton_method(:respond_to_missing?) { |*| true }
+    Object.const_set(:FmodEx, mod)
+    NXCompat.log("FmodEx simulated (music through mkxp-z's Audio)")
+  end
+end
+
+module NXWin32
+  FAKE = {
+    "rgss linker:rgsslinker_initialize" => ->(*) { 1 },
+    "rgss fmodex:init_fmodex" => ->(*) { NXFmod.install; 0 },
+  }
+
+  def initialize(dll, func, *rest)
+    key = "#{File.basename(dll.to_s).sub(/\.dll\z/i, "")}:#{func}".downcase
+    if (f = FAKE[key])
+      @nx_fake = f
+      NXCompat.log("Win32API #{dll}:#{func} simulated")
+      return
+    end
+    super
+  rescue NameError
+    @nx_fake = ->(*) { 0 }
+    NXCompat.log("Win32API #{dll}:#{func} unavailable, answers 0")
+  end
+
+  def call(*args)
+    return @nx_fake.call(*args) if @nx_fake
+    super
+  end
+  alias_method :Call, :call
+end
+Win32API.prepend(NXWin32) if defined?(Win32API)
+
 NXCompat.log("loaded")

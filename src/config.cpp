@@ -29,6 +29,10 @@
 
 #include "system/system.h"
 
+#ifdef __SWITCH__
+extern "C" int nx_find_game_ini(const char *dir, char *stem, size_t n);
+#endif
+
 
 namespace json = json5pp;
 
@@ -476,6 +480,17 @@ void Config::readGameINI() {
     std::string iniFileName(execName + ".ini");
     std::shared_ptr<FileSystem::File> iniFile(new FileSystem::File(*mkxp_retro::fs, iniFileName.c_str()));
 #else
+#ifdef __SWITCH__
+    /* No Game.ini: the game may name its INI and archive after its .exe
+     * (Pokemon Uranium: Uranium.ini, Uranium.rgssad). */
+    if (execName == "Game") {
+        char stem[256];
+        if (nx_find_game_ini(".", stem, sizeof(stem)) && strcmp(stem, "Game")) {
+            Debug() << "[nx] game INI:" << stem << ".ini";
+            execName = stem;
+        }
+    }
+#endif
     std::string iniFileName(execName + ".ini");
     SDLRWStream iniFile(iniFileName.c_str(), "r");
 #endif // MKXPZ_RETRO
