@@ -196,7 +196,6 @@ module Graphics
       if @nx_trace_n % 20 == 0
         NXTrace.log("at " + here.join(" < ")[0, 300])
       end
-      NXTrace.game_thread = ::Thread.current
       r = nx_trace_update(*a)
       @nx_trace_last = (Process.clock_gettime(Process::CLOCK_MONOTONIC) rescue nil)
       @nx_trace_gc = GC.count
@@ -435,7 +434,6 @@ module NXTrace
     span = after - @perf_t0
     return if span < PERF_WINDOW
     perf_split
-    sample_report(@perf_n / span)
     mem = (NX2.memory rescue nil)
     mb = mem ? format(" mem %.1f/%.1f MB", mem[0] / 1048576.0, mem[1] / 1048576.0) : ""
     gc = GC.count
@@ -457,7 +455,9 @@ end
 
 # Per 10 s window: average ms per frame in the game's logic, in drawing,
 # in the frame limiter's wait and in the swap. Logic high: the game's Ruby
-# code is the limit (see the "hot:" line); draw or swap high: the GPU.
+# code is the limit; draw or swap high: the GPU. (A sampling profiler can't
+# work here: ruby-nx's threads are fibers on the game's own thread, which
+# only ever see their own stack.)
 module NXTrace
   @fs_prev = nil
 
@@ -477,71 +477,6 @@ module NXTrace
     @perf_upd = 0.0
   rescue Exception => e
     log("perf split failed: #{e.class}")
-  end
-end
-
-# A sampling profiler for slow places: a thread looks at where the main
-# thread is every 10 ms (as often as Ruby lets it run) and, when a 10 s
-# window ran under 90% of the game's frame rate, the game script lines met
-# most often are logged as "hot: 34% 101:PField_Field:320 in update, ...".
-module NXTrace
-  @samples = Hash.new(0)
-  @nsamples = 0
-  # The thread running the game's scripts. On the Switch, the thread that
-  # loads this file read back the sampler's own stack: Thread.main, checked
-  # against the sampler thread at each sample.
-  MAIN = ::Thread.main
-  @diag = false
-
-  def self.sample_key(locs)
-    return "?" unless locs
-    game = locs.find { |l| (p = l.path.to_s) !~ /\A(sdmc:|<internal|\/)/ && !p.end_with?(".rb") }
-    l = game || locs[0]
-    return "?" unless l
-    "#{l.path}:#{l.lineno} in #{l.label}" + (game && game != locs[0] ? " (#{locs[0].label})" : "")
-  end
-
-  def self.sample_once
-    target = MAIN
-    target = @game_thread if @game_thread && @game_thread.alive?
-    same = target.equal?(::Thread.current)
-    locs = same ? nil : target.backtrace_locations(0, 12)
-    if !@diag && @game_thread
-      @diag = true
-      log("sampler: main #{MAIN.inspect[0, 60]}, game #{(@game_thread || MAIN).inspect[0, 60]}, " +
-          "sampler #{::Thread.current.inspect[0, 60]}, first sample #{(locs || []).first(3).map(&:to_s).join(' < ')[0, 300]}")
-    end
-    return if same
-    @samples[sample_key(locs)] += 1
-    @nsamples += 1
-  end
-
-  def self.game_thread=(t)
-    @game_thread = t unless @game_thread.equal?(t)
-  end
-
-  def self.sample_report(fps)
-    target = (Graphics.frame_rate rescue 60).to_f
-    if @nsamples >= 10 && fps < target * 0.9
-      top = @samples.sort_by { |_, c| -c }.first(8)
-      log("  hot (#{@nsamples} samples): " +
-          top.map { |k, c| "#{(c * 100.0 / @nsamples).round}% #{k}" }.join(", ")[0, 900])
-    end
-    @samples.clear
-    @nsamples = 0
-  rescue Exception => e
-    log("hot failed: #{e.class}")
-  end
-
-  begin
-    @sampler = ::Thread.new do
-      loop do
-        sleep 0.01
-        sample_once rescue nil
-      end
-    end
-  rescue Exception => e
-    log("sampler failed: #{e.class}")
   end
 end
 
