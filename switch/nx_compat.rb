@@ -72,4 +72,38 @@ class Module
   private :method_added
 end
 
+# Games written for RPG Maker XP that run at 512x384 (old Essentials, e.g.
+# Xenoverse) redefine Graphics.width/height in Ruby to answer 512x384, and
+# change the real resolution only from a function a later script replaces
+# with a stub, so mkxp-z stayed at XP's 640x480: the game drew in its
+# top-left corner, shown at 0.8x. Here, when the game's Graphics.width and
+# height differ from the real ones, the real resolution follows them.
+module NXScreen
+  REAL_W = Graphics.method(:width)
+  REAL_H = Graphics.method(:height)
+  RESIZE = Graphics.method(:resize_screen) rescue nil
+
+  def self.check
+    return unless RESIZE
+    w = Graphics.width
+    h = Graphics.height
+    return unless w.is_a?(Integer) && h.is_a?(Integer) && w >= 160 && h >= 120 && w <= 4096 && h <= 4096
+    rw = REAL_W.call
+    rh = REAL_H.call
+    return if w == rw && h == rh
+    NXCompat.log("screen #{rw}x#{rh} -> #{w}x#{h} (the game's Graphics.width/height)")
+    RESIZE.call(w, h)
+  rescue Exception => e
+    NXCompat.log("screen check failed: #{e.class}: #{e.message}")
+  end
+end
+
+class << Graphics
+  alias_method :nx_screen_update, :update
+  def update(*args)
+    NXScreen.check
+    nx_screen_update(*args)
+  end
+end
+
 NXCompat.log("loaded")
