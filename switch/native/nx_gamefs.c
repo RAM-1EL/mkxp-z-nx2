@@ -29,6 +29,7 @@
 #include "nx_gamefs.h"
 
 static char overlay_root[PATH_MAX]; /* real folder, no trailing slash */
+static void ovl_add_real(const char *real); /* overlay index, below */
 static char game_cwd[PATH_MAX] = "/";
 
 typedef struct {
@@ -433,6 +434,7 @@ static int copy_up(const char *rp, const char *real)
 		remove(tmp);
 		return -1;
 	}
+	ovl_add_real(real);
 	return 0;
 }
 
@@ -490,6 +492,7 @@ static int g_open(struct _reent *r, void *fs, const char *path, int flags, int m
 		r->_errno = errno;
 		return -1;
 	}
+	ovl_add_real(real);
 	set_deleted(wp, 0);
 	changed(wp);
 	return 0;
@@ -665,6 +668,7 @@ static int g_mkdir(struct _reent *r, const char *path, int mode)
 		r->_errno = errno;
 		return -1;
 	}
+	ovl_add_real(real);
 	changed(p);
 	return 0;
 }
@@ -750,6 +754,7 @@ static int g_rename(struct _reent *r, const char *from, const char *to)
 	}
 	if (aside[0])
 		remove(aside);
+	ovl_add_real(realb); /* a folder: its contents too */
 	if (PHYSFS_exists(pfs(ra)))
 		set_deleted(ra, 1);
 	set_deleted(wb, 0);
@@ -848,6 +853,335 @@ static const devoptab_t game_dev = {
 	.lstat_r = g_stat,
 };
 
+/* ------------------------------------------------------ overlay index --
+ * The overlay sits first in PhysFS's search path, so every lookup of the
+ * game's files (stat, open, directory listing) asked the SD card first: one
+ * miss of ~1 ms each, 30,000 of them for Infinite Fusion's path cache (33 s
+ * of a 50 s start), and one per image loaded during play. The overlay is
+ * now mounted through this archiver, which keeps the overlay's paths in
+ * memory (read once at mount, then added to by every change made through
+ * game:) and only touches the SD card for paths that are there. A path
+ * listed but gone is just a slower miss. */
+
+#include <pthread.h>
+
+#define OVL_BUCKETS 4096
+typedef struct ovl_entry {
+	struct ovl_entry *next;
+	char key[]; /* lower-case path relative to the overlay, "" = root */
+} ovl_entry;
+static ovl_entry *ovl[OVL_BUCKETS];
+static pthread_mutex_t ovl_lock = PTHREAD_MUTEX_INITIALIZER;
+static size_t ovl_count;
+
+static int ovl_has_locked(const char *key)
+{
+	for (ovl_entry *e = ovl[path_hash(key) % OVL_BUCKETS]; e; e = e->next)
+		if (!strcmp(e->key, key))
+			return 1;
+	return 0;
+}
+
+/* rel: relative to the overlay, no leading '/' */
+static int ovl_has(const char *rel)
+{
+	char key[PATH_MAX];
+	lower(rel, key, sizeof(key));
+	pthread_mutex_lock(&ovl_lock);
+	int r = !key[0] || ovl_has_locked(key);
+	pthread_mutex_unlock(&ovl_lock);
+	return r;
+}
+
+/* Adds rel and its parent folders. */
+static void ovl_add(const char *rel)
+{
+	char key[PATH_MAX];
+	lower(rel, key, sizeof(key));
+	pthread_mutex_lock(&ovl_lock);
+	for (;;) {
+		if (key[0] && !ovl_has_locked(key)) {
+			size_t l = strlen(key);
+			ovl_entry *e = malloc(sizeof(*e) + l + 1);
+			if (e) {
+				memcpy(e->key, key, l + 1);
+				unsigned long b = path_hash(key) % OVL_BUCKETS;
+				e->next = ovl[b];
+				ovl[b] = e;
+				ovl_count++;
+			}
+		}
+		char *sl = strrchr(key, '/');
+		if (!sl)
+			break;
+		*sl = 0;
+	}
+	pthread_mutex_unlock(&ovl_lock);
+}
+
+static void ovl_scan(const char *rel);
+
+/* A real path inside the overlay (sdmc:/...), after a change. */
+static void ovl_add_real(const char *real)
+{
+	size_t l = strlen(overlay_root);
+	if (strncmp(real, overlay_root, l) || real[l] != '/')
+		return;
+	const char *base = strrchr(real, '/') + 1;
+	if (hidden(base))
+		return;
+	ovl_add(real + l + 1);
+	struct stat st;
+	if (stat(real, &st) == 0 && S_ISDIR(st.st_mode))
+		ovl_scan(real + l + 1);
+}
+
+static void ovl_scan(const char *rel)
+{
+	char real[PATH_MAX];
+	if ((size_t)snprintf(real, sizeof(real), "%s%s%s", overlay_root, rel[0] ? "/" : "", rel) >= sizeof(real))
+		return;
+	DIR *d = opendir(real);
+	if (!d)
+		return;
+	struct dirent *de;
+	while ((de = readdir(d))) {
+		if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..") || hidden(de->d_name))
+			continue;
+		char sub[PATH_MAX], full[PATH_MAX];
+		if ((size_t)snprintf(sub, sizeof(sub), "%s%s%s", rel, rel[0] ? "/" : "", de->d_name) >= sizeof(sub))
+			continue;
+		ovl_add(sub);
+		struct stat st;
+		if ((size_t)snprintf(full, sizeof(full), "%s/%s", overlay_root, sub) < sizeof(full) &&
+		    stat(full, &st) == 0 && S_ISDIR(st.st_mode))
+			ovl_scan(sub);
+	}
+	closedir(d);
+}
+
+static void ovl_real(const char *rel, char *out, size_t n)
+{
+	snprintf(out, n, "%s%s%s", overlay_root, rel[0] ? "/" : "", rel);
+}
+
+typedef struct {
+	FILE *f;
+	char path[];
+} ovl_file;
+
+static PHYSFS_sint64 ovlio_read(PHYSFS_Io *io, void *buf, PHYSFS_uint64 len)
+{
+	ovl_file *o = io->opaque;
+	size_t r = fread(buf, 1, (size_t)len, o->f);
+	if (r < len && ferror(o->f)) {
+		PHYSFS_setErrorCode(PHYSFS_ERR_IO);
+		return -1;
+	}
+	return (PHYSFS_sint64)r;
+}
+
+static PHYSFS_sint64 ovlio_write(PHYSFS_Io *io, const void *b, PHYSFS_uint64 l)
+{
+	PHYSFS_setErrorCode(PHYSFS_ERR_READ_ONLY);
+	return -1;
+}
+
+static int ovlio_seek(PHYSFS_Io *io, PHYSFS_uint64 off)
+{
+	ovl_file *o = io->opaque;
+	if (fseeko(o->f, (off_t)off, SEEK_SET) != 0) {
+		PHYSFS_setErrorCode(PHYSFS_ERR_IO);
+		return 0;
+	}
+	return 1;
+}
+
+static PHYSFS_sint64 ovlio_tell(PHYSFS_Io *io)
+{
+	return ftello(((ovl_file *)io->opaque)->f);
+}
+
+static PHYSFS_sint64 ovlio_length(PHYSFS_Io *io)
+{
+	struct stat st;
+	if (fstat(fileno(((ovl_file *)io->opaque)->f), &st) != 0) {
+		PHYSFS_setErrorCode(PHYSFS_ERR_IO);
+		return -1;
+	}
+	return st.st_size;
+}
+
+static PHYSFS_Io *ovlio_open(const char *real);
+
+static PHYSFS_Io *ovlio_duplicate(PHYSFS_Io *io)
+{
+	ovl_file *o = io->opaque;
+	PHYSFS_Io *d = ovlio_open(o->path);
+	if (d && !ovlio_seek(d, (PHYSFS_uint64)ftello(o->f))) {
+		d->destroy(d);
+		return NULL;
+	}
+	return d;
+}
+
+static int ovlio_flush(PHYSFS_Io *io)
+{
+	return 1;
+}
+
+static void ovlio_destroy(PHYSFS_Io *io)
+{
+	ovl_file *o = io->opaque;
+	fclose(o->f);
+	free(o);
+	free(io);
+}
+
+static PHYSFS_Io *ovlio_open(const char *real)
+{
+	FILE *f = fopen(real, "rb");
+	if (!f) {
+		PHYSFS_setErrorCode(PHYSFS_ERR_NOT_FOUND);
+		return NULL;
+	}
+	size_t l = strlen(real);
+	ovl_file *o = malloc(sizeof(*o) + l + 1);
+	PHYSFS_Io *io = malloc(sizeof(*io));
+	if (!o || !io) {
+		free(o);
+		free(io);
+		fclose(f);
+		PHYSFS_setErrorCode(PHYSFS_ERR_OUT_OF_MEMORY);
+		return NULL;
+	}
+	o->f = f;
+	memcpy(o->path, real, l + 1);
+	io->version = 0;
+	io->opaque = o;
+	io->read = ovlio_read;
+	io->write = ovlio_write;
+	io->seek = ovlio_seek;
+	io->tell = ovlio_tell;
+	io->length = ovlio_length;
+	io->duplicate = ovlio_duplicate;
+	io->flush = ovlio_flush;
+	io->destroy = ovlio_destroy;
+	return io;
+}
+
+static void *ovl_openArchive(PHYSFS_Io *io, const char *name, int forWrite, int *claimed)
+{
+	*claimed = 1;
+	if (forWrite) {
+		PHYSFS_setErrorCode(PHYSFS_ERR_READ_ONLY);
+		return NULL;
+	}
+	return io; /* destroyed in closeArchive */
+}
+
+static PHYSFS_EnumerateCallbackResult ovl_enumerate(void *opaque, const char *dirname, PHYSFS_EnumerateCallback cb,
+                                                    const char *origdir, void *data)
+{
+	if (!ovl_has(dirname))
+		return PHYSFS_ENUM_OK;
+	char real[PATH_MAX];
+	ovl_real(dirname, real, sizeof(real));
+	DIR *d = opendir(real);
+	if (!d)
+		return PHYSFS_ENUM_OK;
+	PHYSFS_EnumerateCallbackResult r = PHYSFS_ENUM_OK;
+	struct dirent *de;
+	while (r == PHYSFS_ENUM_OK && (de = readdir(d))) {
+		if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..") || hidden(de->d_name))
+			continue;
+		r = cb(data, origdir, de->d_name);
+		if (r == PHYSFS_ENUM_ERROR)
+			PHYSFS_setErrorCode(PHYSFS_ERR_APP_CALLBACK);
+	}
+	closedir(d);
+	return r;
+}
+
+static PHYSFS_Io *ovl_openRead(void *opaque, const char *name)
+{
+	if (!ovl_has(name)) {
+		PHYSFS_setErrorCode(PHYSFS_ERR_NOT_FOUND);
+		return NULL;
+	}
+	char real[PATH_MAX];
+	ovl_real(name, real, sizeof(real));
+	return ovlio_open(real);
+}
+
+static PHYSFS_Io *ovl_openWrite(void *opaque, const char *name)
+{
+	PHYSFS_setErrorCode(PHYSFS_ERR_READ_ONLY);
+	return NULL;
+}
+
+static int ovl_remove(void *opaque, const char *name)
+{
+	PHYSFS_setErrorCode(PHYSFS_ERR_READ_ONLY);
+	return 0;
+}
+
+static int ovl_stat(void *opaque, const char *name, PHYSFS_Stat *out)
+{
+	if (!ovl_has(name)) {
+		PHYSFS_setErrorCode(PHYSFS_ERR_NOT_FOUND);
+		return 0;
+	}
+	char real[PATH_MAX];
+	ovl_real(name, real, sizeof(real));
+	struct stat st;
+	if (stat(real, &st) != 0) {
+		PHYSFS_setErrorCode(PHYSFS_ERR_NOT_FOUND);
+		return 0;
+	}
+	out->filesize = S_ISDIR(st.st_mode) ? 0 : st.st_size;
+	out->modtime = st.st_mtime;
+	out->createtime = st.st_ctime;
+	out->accesstime = st.st_atime;
+	out->filetype = S_ISDIR(st.st_mode) ? PHYSFS_FILETYPE_DIRECTORY : PHYSFS_FILETYPE_REGULAR;
+	out->readonly = 0;
+	return 1;
+}
+
+static void ovl_closeArchive(void *opaque)
+{
+	PHYSFS_Io *io = opaque;
+	if (io)
+		io->destroy(io);
+}
+
+static const PHYSFS_Archiver ovl_archiver = {
+	0,
+	{"NX2OVL", "mkxp-z NX2 save overlay (indexed folder)", "mkxp-z NX2", "", 0},
+	ovl_openArchive,
+	ovl_enumerate,
+	ovl_openRead,
+	ovl_openWrite,
+	ovl_openWrite,
+	ovl_remove,
+	ovl_remove,
+	ovl_stat,
+	ovl_closeArchive,
+};
+
+static int ovl_mount(void)
+{
+	static const char dummy = 0;
+	ovl_scan("");
+	if (!PHYSFS_registerArchiver(&ovl_archiver) &&
+	    PHYSFS_getLastErrorCode() != PHYSFS_ERR_DUPLICATE)
+		return 0;
+	if (!PHYSFS_mountMemory(&dummy, 1, NULL, "overlay.nx2ovl", "/", 0))
+		return 0;
+	fprintf(stderr, "gamefs: overlay indexed, %zu entries\n", ovl_count);
+	return 1;
+}
+
 static int mounted;
 
 int nx_gamefs_mounted(void)
@@ -875,8 +1209,9 @@ int nx_gamefs_mount(const char *archive, const char *overlay, const char *argv0)
 		        PHYSFS_getErrorByCode(PHYSFS_getLastErrorCode()));
 		return -1;
 	}
-	/* The overlay goes first in the search path. */
-	if (!PHYSFS_mount(overlay_root, "/", 0))
+	/* The overlay goes first in the search path, indexed; plain folder
+	 * mount if that fails. */
+	if (!ovl_mount() && !PHYSFS_mount(overlay_root, "/", 0))
 		fprintf(stderr, "gamefs: cannot mount %s: %s\n", overlay_root,
 		        PHYSFS_getErrorByCode(PHYSFS_getLastErrorCode()));
 	if (AddDevice(&game_dev) < 0) {

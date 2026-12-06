@@ -142,6 +142,8 @@ extern "C" unsigned int nx_compat_rb_len, nx_trace_rb_len, nx_keys_rb_len, win32
 #ifdef __SWITCH__
 extern "C" void nx2_rgss_thread_core(void);
 extern "C" void nx2_main_thread_core(void);
+extern "C" unsigned nx2_thread_count(void);
+extern "C" void nx2_audio_threads(unsigned since);
 #endif
 
 int rgssThreadFun(void *userdata) {
@@ -674,8 +676,12 @@ int main(int argc, char *argv[]) {
       Debug() << "SDL audio driver:" << (SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none")
               << "devices:" << SDL_GetNumAudioDevices(0);
 #endif
+#ifdef __SWITCH__
+    unsigned nxThreadsBefore = nx2_thread_count();
+#endif
     ALCdevice *alcDev = alcOpenDevice(0);
 #ifdef __SWITCH__
+    nx2_audio_threads(nxThreadsBefore);
     if (!alcDev)
       Debug() << "alcOpenDevice failed, alc error" << alcGetError(nullptr) << "SDL:" << SDL_GetError();
 #endif

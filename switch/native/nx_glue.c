@@ -70,6 +70,11 @@ int nx2_mem_info(unsigned long long *used, unsigned long long *total)
  * the other allowed cores ("[nx] thread ... core N" in mkxp-err.log). */
 static int nx_default_core = -1;
 static int nx_cores[8], nx_ncores, nx_next_core, nx_thread_logs;
+/* The last other core is kept for the audio thread (nx2_audio_threads). */
+static int nx_audio_core = -1, nx_rr_cores;
+/* Threads created since startup (handles), to find the audio thread. */
+static Handle nx_created[64];
+static unsigned nx_created_n;
 
 static void nx_cores_init(void)
 {
@@ -82,8 +87,11 @@ static void nx_cores_init(void)
     for (int c = 0; c < 8; c++)
         if ((mask >> c & 1) && c != nx_default_core)
             nx_cores[nx_ncores++] = c;
-    fprintf(stderr, "[nx] cores: allowed 0x%llx, default %d, others for helper threads: %d\n",
-            (unsigned long long)mask, nx_default_core, nx_ncores);
+    nx_rr_cores = nx_ncores;
+    if (nx_ncores >= 2)
+        nx_audio_core = nx_cores[--nx_rr_cores];
+    fprintf(stderr, "[nx] cores: allowed 0x%llx, default %d, %d for helper threads, audio core %d\n",
+            (unsigned long long)mask, nx_default_core, nx_rr_cores, nx_audio_core);
 }
 
 /* main(), first thing: the main thread (event loop) leaves the default core. */
@@ -92,7 +100,7 @@ void nx2_main_thread_core(void)
     nx_cores_init();
     if (!nx_ncores)
         return;
-    int core = nx_cores[nx_next_core++ % nx_ncores];
+    int core = nx_cores[nx_next_core++ % nx_rr_cores];
     Result rc = svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
     fprintf(stderr, "[nx] main thread: core %d, rc 0x%x\n", core, rc);
 }
@@ -111,15 +119,39 @@ Result __real_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_m
 Result __wrap_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_mem, size_t stack_sz, int prio,
                            int cpuid)
 {
-    if (cpuid == -2 && nx_ncores) {
-        int core = nx_cores[nx_next_core++ % nx_ncores];
-        Result rc = __real_threadCreate(t, entry, arg, stack_mem, stack_sz, prio, core);
+    Result rc;
+    if (cpuid == -2 && nx_rr_cores) {
+        int core = nx_cores[nx_next_core++ % nx_rr_cores];
+        rc = __real_threadCreate(t, entry, arg, stack_mem, stack_sz, prio, core);
         if (nx_thread_logs < 24) {
             nx_thread_logs++;
             fprintf(stderr, "[nx] thread (prio %d): core %d, rc 0x%x\n", prio, core, rc);
         }
-        if (R_SUCCEEDED(rc))
-            return rc;
+        if (R_FAILED(rc))
+            rc = __real_threadCreate(t, entry, arg, stack_mem, stack_sz, prio, cpuid);
+    } else
+        rc = __real_threadCreate(t, entry, arg, stack_mem, stack_sz, prio, cpuid);
+    if (R_SUCCEEDED(rc) && t)
+        nx_created[nx_created_n++ % 64] = t->handle;
+    return rc;
+}
+
+/* Around alcOpenDevice (main.cpp): the threads it creates are SDL's audio
+ * thread, where OpenAL mixes. They get the reserved core and a priority
+ * above the other threads' (0x3B), so the mixing is never late. */
+unsigned nx2_thread_count(void)
+{
+    return nx_created_n;
+}
+
+void nx2_audio_threads(unsigned since)
+{
+    for (unsigned i = since; i < nx_created_n && i < since + 64; i++) {
+        Handle h = nx_created[i % 64];
+        Result rc1 = nx_audio_core >= 0 ? svcSetThreadCoreMask(h, nx_audio_core, 1u << nx_audio_core) : 0;
+        Result rc2 = svcSetThreadPriority(h, 0x2B);
+        fprintf(stderr, "[nx] audio thread %u: core %d rc 0x%x, priority 0x2B rc 0x%x\n", i, nx_audio_core, rc1, rc2);
     }
-    return __real_threadCreate(t, entry, arg, stack_mem, stack_sz, prio, cpuid);
+    if (since == nx_created_n)
+        fprintf(stderr, "[nx] audio: no thread created by alcOpenDevice\n");
 }
