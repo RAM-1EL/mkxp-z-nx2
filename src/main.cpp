@@ -460,8 +460,32 @@ int main(int argc, char *argv[]) {
         }
         conf.fullscreen = true;
         conf.fixedAspectRatio = true;
-        conf.smoothScaling = 1;
-        fprintf(stderr, "[nx] window %dx%d\n", conf.defScreenW, conf.defScreenH);
+        /* Scaling of the game frame, chosen by the first word of
+         * sdmc:/mkxp/native/scaling.txt: sharp (default: integer upscale
+         * with sharp pixels, then bilinear for the last step, as the libretro
+         * build's sharp filter), linear, nearest, bicubic or lanczos. */
+        char mode[32] = "sharp";
+        if (FILE *f = fopen("sdmc:/mkxp/native/scaling.txt", "rb")) {
+            if (fscanf(f, "%31s", mode) != 1)
+                strcpy(mode, "sharp");
+            fclose(f);
+        }
+        conf.integerScaling.active = false;
+        conf.integerScaling.lastMileScaling = true;
+        if (!strcmp(mode, "linear")) {
+            conf.smoothScaling = 1;
+        } else if (!strcmp(mode, "nearest")) {
+            conf.smoothScaling = 0;
+        } else if (!strcmp(mode, "bicubic")) {
+            conf.smoothScaling = 2;
+        } else if (!strcmp(mode, "lanczos")) {
+            conf.smoothScaling = 3;
+        } else {
+            strcpy(mode, "sharp");
+            conf.smoothScaling = 1;
+            conf.integerScaling.active = true;
+        }
+        fprintf(stderr, "[nx] window %dx%d, scaling %s\n", conf.defScreenW, conf.defScreenH, mode);
     }
 #endif
     Uint32 winFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_INPUT_FOCUS | SDL_WINDOW_ALLOW_HIGHDPI;
