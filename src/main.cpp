@@ -37,7 +37,132 @@
 #ifdef __SWITCH__
 #include <sys/stat.h>
 #include "nx_gamefs.h"
+#include "font.h"
 extern "C" void nx_cpu_boost(int on);
+
+/* Game picker: the entries of sdmc:/mkxp/games in a list (D-pad, A to start,
+ * + to quit), the last one played selected first (sdmc:/mkxp/native/last.txt).
+ * One game: started without asking. Returns its index, -1 to quit. Drawn
+ * with SDL's renderer in its own window, closed before mkxp-z opens its own. */
+static int nxPickGame(char **names, size_t count)
+{
+    if (count <= 1)
+        return count == 1 ? 0 : -1;
+
+    int sel = 0;
+    if (FILE *f = fopen("sdmc:/mkxp/native/last.txt", "rb")) {
+        char last[512] = {0};
+        if (fgets(last, sizeof(last), f)) {
+            last[strcspn(last, "\r\n")] = 0;
+            for (size_t i = 0; i < count; i++)
+                if (!strcmp(names[i], last))
+                    sel = (int)i;
+        }
+        fclose(f);
+    }
+
+    SDL_Window *w = SDL_CreateWindow("mkxp-z", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                                     1920, 1080, SDL_WINDOW_FULLSCREEN);
+    SDL_Renderer *r = w ? SDL_CreateRenderer(w, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC) : nullptr;
+    if (!r) {
+        fprintf(stderr, "[nx] picker: no window/renderer (%s), first game\n", SDL_GetError());
+        if (w)
+            SDL_DestroyWindow(w);
+        return sel;
+    }
+    int W = 1920, H = 1080;
+    SDL_GetRendererOutputSize(r, &W, &H);
+    TTF_Init();
+    TTF_Font *font = SharedFontState::openBundled(H / 22);
+    TTF_Font *big = SharedFontState::openBundled(H / 14);
+
+    std::vector<SDL_Joystick *> pads;
+    for (int i = 0; i < SDL_NumJoysticks(); i++)
+        if (SDL_Joystick *j = SDL_JoystickOpen(i))
+            pads.push_back(j);
+
+    auto text = [&](TTF_Font *f, const std::string &s, int x, int y, SDL_Color c, bool center) {
+        if (!f || s.empty())
+            return;
+        SDL_Surface *surf = TTF_RenderUTF8_Blended(f, s.c_str(), c);
+        if (!surf)
+            return;
+        SDL_Texture *t = SDL_CreateTextureFromSurface(r, surf);
+        SDL_Rect d = {center ? x - surf->w / 2 : x, y, surf->w, surf->h};
+        SDL_FreeSurface(surf);
+        if (t) {
+            SDL_RenderCopy(r, t, nullptr, &d);
+            SDL_DestroyTexture(t);
+        }
+    };
+    auto label = [](const char *name) {
+        std::string s = name;
+        size_t dot = s.rfind('.');
+        if (dot != std::string::npos && (s.compare(dot, std::string::npos, ".mkxpz") == 0 ||
+                                         s.compare(dot, std::string::npos, ".zip") == 0))
+            s.erase(dot);
+        return s;
+    };
+
+    /* SDL's Switch joystick buttons, as the libretro frontend uses them */
+    enum { NX_A = 0, NX_B = 1, NX_PLUS = 10, NX_DUP = 13, NX_DDOWN = 15 };
+    const int lineH = H / 14;
+    const int listTop = H / 4;
+    const int visible = (H - listTop - H / 8) / lineH;
+    int result = -2;
+    while (result == -2) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_QUIT)
+                result = -1;
+            else if (e.type == SDL_JOYBUTTONDOWN) {
+                switch (e.jbutton.button) {
+                case NX_DUP: sel = (sel + (int)count - 1) % (int)count; break;
+                case NX_DDOWN: sel = (sel + 1) % (int)count; break;
+                case NX_A: result = sel; break;
+                case NX_PLUS: result = -1; break;
+                }
+            }
+        }
+        SDL_SetRenderDrawColor(r, 16, 18, 28, 255);
+        SDL_RenderClear(r);
+        text(big, "mkxp-z NX", W / 2, H / 12, {255, 255, 255, 255}, true);
+        int first = sel - visible / 2;
+        if (first > (int)count - visible)
+            first = (int)count - visible;
+        if (first < 0)
+            first = 0;
+        for (int i = first; i < (int)count && i < first + visible; i++) {
+            int y = listTop + (i - first) * lineH;
+            if (i == sel) {
+                SDL_Rect hl = {W / 6, y - lineH / 8, W * 2 / 3, lineH};
+                SDL_SetRenderDrawColor(r, 60, 90, 170, 255);
+                SDL_RenderFillRect(r, &hl);
+            }
+            text(font, label(names[i]), W / 2, y, {235, 235, 235, 255}, true);
+        }
+        text(font, "A : jouer      + : quitter", W / 2, H - H / 10, {170, 170, 190, 255}, true);
+        SDL_RenderPresent(r);
+    }
+
+    for (SDL_Joystick *j : pads)
+        SDL_JoystickClose(j);
+    if (font)
+        TTF_CloseFont(font);
+    if (big)
+        TTF_CloseFont(big);
+    TTF_Quit();
+    SDL_DestroyRenderer(r);
+    SDL_DestroyWindow(w);
+
+    if (result >= 0) {
+        if (FILE *f = fopen("sdmc:/mkxp/native/last.txt", "wb")) {
+            fprintf(f, "%s\n", names[result]);
+            fclose(f);
+        }
+    }
+    return result;
+}
 #endif
 #include <string.h>
 #include <string>
@@ -305,10 +430,27 @@ int main(int argc, char *argv[]) {
     }
 #endif
 #ifdef __SWITCH__
-    if (!dataDir[0] && nx_game_select(argv[0], dataDir, sizeof(dataDir)) != 0) {
-      showInitError("No game found: put a game folder, .mkxpz or .zip in sdmc:/mkxp/games/");
-      SDL_Quit();
-      return 0;
+    if (!dataDir[0]) {
+      char *names[256];
+      size_t count = nx_game_list(names, 256);
+      if (count == 0) {
+        showInitError("No game found: put a game folder, .mkxpz or .zip in sdmc:/mkxp/games/");
+        SDL_Quit();
+        return 0;
+      }
+      int pick = nxPickGame(names, count);
+      int rc = pick >= 0 ? nx_game_open(argv[0], names[pick], dataDir, sizeof(dataDir)) : -1;
+      if (pick >= 0)
+        fprintf(stderr, "[nx] game: %s\n", names[pick]);
+      for (size_t i = 0; i < count; i++)
+        free(names[i]);
+      if (rc != 0) {
+        if (pick >= 0)
+          showInitError("Could not open the game");
+        SDL_Quit();
+        nx_cpu_boost(0);
+        return 0;
+      }
     }
 #endif
     if (!dataDir[0]) {

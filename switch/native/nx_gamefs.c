@@ -501,13 +501,16 @@ static int ends_with(const char *s, const char *ext)
 	return a > b && !strcasecmp(s + a - b, ext);
 }
 
-int nx_game_select(const char *argv0, char *data_dir, size_t n)
+/* The playable entries of sdmc:/mkxp/games, sorted by name: folders with a
+ * Game.ini, .mkxpz and .zip archives. Returns how many (at most max), each
+ * name malloc'd. */
+size_t nx_game_list(char **out, size_t max)
 {
 	const char *games = "sdmc:/mkxp/games";
 	DIR *dir = opendir(games);
 	if (!dir) {
 		fprintf(stderr, "gamefs: no %s folder\n", games);
-		return -1;
+		return 0;
 	}
 	char *names[256];
 	size_t count = 0;
@@ -518,34 +521,63 @@ int nx_game_select(const char *argv0, char *data_dir, size_t n)
 	closedir(dir);
 	qsort(names, count, sizeof(*names), name_cmp);
 
-	int rc = -1;
-	for (size_t i = 0; i < count && rc; i++) {
+	size_t n = 0;
+	for (size_t i = 0; i < count; i++) {
 		char path[PATH_MAX];
 		struct stat st;
 		snprintf(path, sizeof(path), "%s/%s", games, names[i]);
-		if (stat(path, &st) != 0)
-			continue;
-		if (S_ISDIR(st.st_mode)) {
-			char ini[PATH_MAX];
-			snprintf(ini, sizeof(ini), "%s/Game.ini", path);
-			if (stat(ini, &st) != 0) {
-				fprintf(stderr, "gamefs: skipped %s: no Game.ini\n", path);
-				continue;
-			}
-			snprintf(data_dir, n, "%s/", path);
-			fprintf(stderr, "gamefs: game folder %s\n", path);
-			rc = 0;
-		} else if (ends_with(names[i], ".mkxpz") || ends_with(names[i], ".zip")) {
-			char overlay[PATH_MAX];
-			snprintf(overlay, sizeof(overlay), "sdmc:/mkxp/native/saves/%s", names[i]);
-			*strrchr(overlay, '.') = 0;
-			if (nx_gamefs_mount(path, overlay, argv0) == 0) {
-				snprintf(data_dir, n, "game:/");
-				rc = 0;
+		int ok = 0;
+		if (stat(path, &st) == 0) {
+			if (S_ISDIR(st.st_mode)) {
+				char ini[PATH_MAX];
+				snprintf(ini, sizeof(ini), "%s/Game.ini", path);
+				ok = stat(ini, &st) == 0;
+				if (!ok)
+					fprintf(stderr, "gamefs: skipped %s: no Game.ini\n", path);
+			} else {
+				ok = ends_with(names[i], ".mkxpz") || ends_with(names[i], ".zip");
 			}
 		}
+		if (ok && n < max)
+			out[n++] = names[i];
+		else
+			free(names[i]);
 	}
-	for (size_t i = 0; i < count; i++)
+	return n;
+}
+
+int nx_game_open(const char *argv0, const char *name, char *data_dir, size_t n)
+{
+	char path[PATH_MAX];
+	struct stat st;
+	snprintf(path, sizeof(path), "sdmc:/mkxp/games/%s", name);
+	if (stat(path, &st) != 0)
+		return -1;
+	if (S_ISDIR(st.st_mode)) {
+		snprintf(data_dir, n, "%s/", path);
+		fprintf(stderr, "gamefs: game folder %s\n", path);
+		return 0;
+	}
+	char overlay[PATH_MAX];
+	snprintf(overlay, sizeof(overlay), "sdmc:/mkxp/native/saves/%s", name);
+	char *dot = strrchr(overlay, '.');
+	if (dot)
+		*dot = 0;
+	if (nx_gamefs_mount(path, overlay, argv0) != 0)
+		return -1;
+	snprintf(data_dir, n, "game:/");
+	return 0;
+}
+
+int nx_game_select(const char *argv0, char *data_dir, size_t n)
+{
+	char *names[256];
+	size_t count = nx_game_list(names, 256);
+	int rc = -1;
+	for (size_t i = 0; i < count; i++) {
+		if (rc != 0)
+			rc = nx_game_open(argv0, names[i], data_dir, n);
 		free(names[i]);
+	}
 	return rc;
 }
