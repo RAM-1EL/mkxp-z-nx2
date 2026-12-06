@@ -437,7 +437,13 @@ void EventThread::process(RGSSThreadData &rtData)
                     break;
                 }
                 
+#ifdef __SWITCH__
+                /* The settings menu opens a second window, which the Switch
+                 * cannot (crash): F1 always goes to the game. */
+                if (false)
+#else
                 if (event.key.keysym.scancode == SDL_SCANCODE_F1 && rtData.config.enableSettings)
+#endif
                 {
                     // Do not open settings menu until initializing shared state.
                     // Opening before initializing shared state will crash (segmentation fault).

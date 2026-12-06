@@ -230,7 +230,11 @@ void Config::read(int argc, char *argv[], int forceRgssVersion) {
         {"gameFolder", ""},
         {"anyAltToggleFS", false},
         {"enableReset", true},
+#ifdef __SWITCH__
+        {"enableSettings", false}, // F1 goes to the game (see eventthread.cpp)
+#else
         {"enableSettings", true},
+#endif
         {"allowSymlinks", true},
         {"dataPathOrg", ""},
         {"dataPathApp", ""},
