@@ -998,17 +998,68 @@ end
 #   calls do nothing;
 # - rubygems, which needs rbconfig (absent): Gem::Version alone, from the
 #   game's own stdlib (Reborn compares version strings with it).
+#
+# Games that add relative folders to $: (Pokemon Reborn: 'stdlib', 'gems')
+# couldn't load from them: the game's files are under game:/ (nx_gamefs.c),
+# which Ruby's load path code doesn't take as an absolute path, while plain
+# File calls find them. The file is then looked for in those folders here
+# and loaded as require would (once, recorded in $LOADED_FEATURES); a
+# require_relative from such a file is resolved against its folder.
 module NXRequire
   def require(name)
     super
   rescue LoadError
+    r = NXCompat.require_from_relative_paths(name.to_s)
+    return r unless r.nil?
     raise unless NXCompat.require_fallback(name.to_s)
     true
+  end
+
+  # As Ruby's: the path is taken from the calling file's folder.
+  def require_relative(name)
+    dir = File.dirname(caller_locations(1, 1)&.first&.path.to_s)
+    begin
+      require(File.expand_path(name.to_s, dir))
+    rescue LoadError
+      r = NXCompat.load_rb(File.join(dir, name.to_s))
+      raise if r.nil?
+      r
+    end
   end
 end
 
 module NXCompat
   @stubs = {}
+  @rel_loaded = {}
+  @rel_diag = false
+
+  # true/false as require answers, nil when the file isn't found.
+  def self.load_rb(path)
+    path = path.end_with?(".rb") ? path : path + ".rb"
+    path = path.sub(%r{\A\./}, "")
+    return nil unless File.file?(path)
+    return false if @rel_loaded[path]
+    @rel_loaded[path] = true
+    $LOADED_FEATURES << path
+    log("loaded #{path} from the game's folder (Ruby's own lookup missed it)")
+    eval(File.read(path), TOPLEVEL_BINDING, path)
+    true
+  end
+
+  def self.require_from_relative_paths(name)
+    return nil if name.start_with?("/") || name.include?(":")
+    unless @rel_diag
+      @rel_diag = true
+      log("load path lookup: Dir.pwd=#{(Dir.pwd rescue '?').inspect}, expand_path('stdlib')=#{(File.expand_path('stdlib') rescue $!.class).inspect}")
+    end
+    $LOAD_PATH.each do |dir|
+      d = dir.to_s
+      next if d.start_with?("/") || d.include?(":")
+      r = load_rb(File.join(d, name))
+      return r unless r.nil?
+    end
+    nil
+  end
 
   def self.require_fallback(name)
     lib = File.basename(name, ".rb")
