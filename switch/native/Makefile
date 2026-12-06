@@ -1,4 +1,4 @@
-# mkxp-z NX native: links desktop mkxp-z (libmkxp-z-nx.a and its subproject
+# mkxp-z NX2 (the native build): links desktop mkxp-z (libmkxp-z-nx.a and its subproject
 # libraries, built by build.sh into ../../build-switch2-native) with native
 # Ruby + YJIT (ruby-nx's prefix) into an NRO for kaiHEN.
 .SUFFIXES:
@@ -9,13 +9,13 @@ TOPDIR ?= $(CURDIR)
 include $(DEVKITPRO)/libounce/switch2_rules
 NAND_GUARD	?=	$(HOME)/kaihen-ports/tools/nand-guard.sh
 
-APP_TITLE	:=	mkxp-z NX native
+APP_TITLE	:=	mkxp-z NX2
 APP_AUTHOR	:=	mkxp-z, port Switch 2
-APP_VERSION	:=	0.1.0
+APP_VERSION	:=	0.2.0
 
 MKXP_BUILD	?=	$(TOPDIR)/../../build-switch2-native
 RUBY_NX		?=	$(HOME)/kaihen-ports/ruby-nx/prefix
-TARGET		:=	mkxp-z-native
+TARGET		:=	mkxp-z-nx2
 BUILD		:=	build
 
 ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
@@ -63,12 +63,12 @@ $(BUILD)/iobuf.o: ../iobuf.c ../iobuf.h | $(BUILD)
 $(TARGET).elf: $(GLUE) $(MKXP_LIBS) $(RUBY_NX)/lib/libruby-nx.a | $(BUILD)
 	$(CXX) $(LDFLAGS) -Wl,-u,main $(LIBS) -o $@
 
-$(BUILD)/control.nacp: | $(BUILD)
+$(BUILD)/control.nacp: Makefile | $(BUILD)
 	nacptool --create "$(APP_TITLE)" "$(APP_AUTHOR)" "$(APP_VERSION)" $@
 
-$(TARGET).nro: $(TARGET).elf $(BUILD)/control.nacp
+$(TARGET).nro: $(TARGET).elf $(BUILD)/control.nacp icon/icon.jpg
 	@$(NAND_GUARD) $<
-	elf2nro $< $@ --nacp=$(BUILD)/control.nacp --icon=$(LIBNX)/default_icon.jpg
+	elf2nro $< $@ --nacp=$(BUILD)/control.nacp --icon=icon/icon.jpg
 
 clean:
 	rm -rf $(BUILD) $(TARGET).elf $(TARGET).nro

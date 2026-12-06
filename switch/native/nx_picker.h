@@ -424,7 +424,7 @@ static int nxPickGame(const char *argv0, char **names, size_t count)
         SDL_SetRenderDrawColor(r, accent.r, accent.g, accent.b, 18);
         fillRound(r, {prevX - px(30), prevY - px(30), prevW + px(60), prevH + px(60)}, px(40));
 
-        tx.draw(fBig, "mkxp-z NX", cardX, px(70), {255, 255, 255, 255});
+        tx.draw(fBig, "mkxp-z NX2", cardX, px(70), {255, 255, 255, 255});
         tx.draw(fSmall, count > 1 ? "Choisis un jeu" : "Ton jeu", cardX, px(150), {150, 158, 196, 255});
 
         /* Cards */

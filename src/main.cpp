@@ -263,8 +263,8 @@ int main(int argc, char *argv[]) {
     freopen("sdmc:/mkxp/native/mkxp-err.log", "w", stderr);
     setvbuf(stdout, NULL, _IOLBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
-    printf("mkxp-z native for Switch 2 starting (built " __DATE__ " " __TIME__ ")\n");
-    fprintf(stderr, "mkxp-z native built " __DATE__ " " __TIME__ "\n");
+    printf("mkxp-z NX2 starting (built " __DATE__ " " __TIME__ ")\n");
+    fprintf(stderr, "mkxp-z NX2 built " __DATE__ " " __TIME__ "\n");
     /* OpenAL Soft logs to stderr. */
     setenv("ALSOFT_LOGLEVEL", "2", 1);
     /* Without a driver list, OpenAL Soft keeps the backends listed before
