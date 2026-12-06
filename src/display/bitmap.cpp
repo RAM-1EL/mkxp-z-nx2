@@ -960,6 +960,8 @@ namespace {
 #include <list>
 #include <unordered_map>
 #include <cctype>
+#include <atomic>
+extern "C" void (*iobuf_write_open)(const char *path); // switch/iobuf.c
 
 namespace {
     struct DecodedSurface {
@@ -986,8 +988,35 @@ namespace {
         return k;
     }
 
+    // A file under Graphics/ opened for writing (iobuf.c sees every open,
+    // the game's archive overlay and game folders alike): the cache is
+    // dropped before its next use, as it may hold the old image.
+    std::atomic<bool> decoded_stale(false);
+
+    void decoded_on_write(const char *path) {
+        std::string l;
+        for (const char *c = path; *c; c++)
+            l += (*c == '\\') ? '/' : (char)std::tolower((unsigned char)*c);
+        if (l.compare(0, 9, "graphics/") == 0 || l.find("/graphics/") != std::string::npos)
+            decoded_stale = true;
+    }
+
+    struct DecodedHook {
+        DecodedHook() { iobuf_write_open = decoded_on_write; }
+    } decoded_hook;
+
+    void decoded_clear() {
+        for (auto &d : decoded_list)
+            SDL_FreeSurface(d.surf);
+        decoded_list.clear();
+        decoded_index.clear();
+        decoded_bytes = 0;
+    }
+
     // A copy of the cached surface (the bitmap takes ownership), or nullptr.
     SDL_Surface *decoded_get(const std::string &key) {
+        if (decoded_stale.exchange(false))
+            decoded_clear();
         auto it = decoded_index.find(key);
         if (it == decoded_index.end())
             return nullptr;
@@ -1248,8 +1277,12 @@ void Bitmap::initFromFilename(Exception &exception, const char *filename, bool u
 #ifdef __SWITCH__
     if (!decodedKey.empty()) {
         BitmapPrivate::ensureFormat(imgSurf, SDL_PIXELFORMAT_ABGR8888);
-        if (imgSurf)
-            decoded_put(decodedKey, imgSurf);
+        if (!imgSurf) {
+            // Out of memory while converting: an error, not a crash
+            exception = Exception(Exception::SDLError, "Error loading image '%s': %s", filename, SDL_GetError());
+            return;
+        }
+        decoded_put(decodedKey, imgSurf);
     }
 #endif // __SWITCH__
 #endif // MKXPZ_RETRO

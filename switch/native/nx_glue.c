@@ -33,7 +33,7 @@ void nx_mark(const char *what)
 }
 
 /* FastLoad CPU boost while the game runs: Ruby code ran 39% faster with it
- * in the libretro build (ruby bench, 2026-12-08). Only a clock setting for
+ * in the libretro build (ruby bench, December 2026). Only a clock setting for
  * this app: nothing is written to the system. */
 void nx_cpu_boost(int on)
 {

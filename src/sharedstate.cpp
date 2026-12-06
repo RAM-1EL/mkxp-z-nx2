@@ -201,6 +201,11 @@ struct SharedStatePrivate
 		mkdir("sdmc:/mkxp/fonts", 0777);
 		if (!PHYSFS_mount("sdmc:/mkxp/fonts", "Fonts", 1))
 			Debug() << "[fonts] sdmc:/mkxp/fonts not mounted:" << PHYSFS_getErrorByCode(PHYSFS_getLastErrorCode());
+		/* MIDI soundfonts shared by all games, seen as SoundFonts/ (main.cpp
+		 * picks one when the game names none). */
+		mkdir("sdmc:/mkxp/soundfonts", 0777);
+		if (!PHYSFS_mount("sdmc:/mkxp/soundfonts", "SoundFonts", 1))
+			Debug() << "[midi] sdmc:/mkxp/soundfonts not mounted:" << PHYSFS_getErrorByCode(PHYSFS_getLastErrorCode());
 #endif
 		if (config.pathCache)
 			fileSystem.createPathCache();

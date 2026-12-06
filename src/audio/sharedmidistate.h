@@ -33,6 +33,7 @@
 #include <assert.h>
 #if defined(__SWITCH__) && !defined(MKXPZ_RETRO)
 #  include <physfs.h>
+#  include <strings.h>
 extern "C" void nx_mark(const char *what);
 #endif
 #include <vector>
@@ -279,7 +280,7 @@ private:
 		/* Switch native: read the soundfont through PhysFS, as the libretro
 		 * build does (fluidsynth's own file reading crashed on console). */
 		if (soundFont.empty()) {
-			Debug() << "Warning: No soundfont specified, sound might be mute";
+			Debug() << "Warning: No soundfont specified (none in sdmc:/mkxp/soundfonts/ either), MIDI is mute";
 		} else {
 			fluid_sfloader_t *loader = new_fluid_defsfloader(flSettings);
 			fluid_sfloader_set_callbacks(
@@ -291,6 +292,11 @@ private:
 							c = '/';
 					if (name.compare(0, 6, "game:/") == 0)
 						name.erase(0, 6);
+					/* sdmc:/mkxp/soundfonts/ is mounted as SoundFonts/
+					 * (PhysFS refuses names holding ':') */
+					static const char shared[] = "sdmc:/mkxp/soundfonts/";
+					if (strncasecmp(name.c_str(), shared, sizeof(shared) - 1) == 0)
+						name = "SoundFonts/" + name.substr(sizeof(shared) - 1);
 					return (void *)PHYSFS_openRead(name.c_str());
 				},
 				[](void *buf, fluid_long_long_t count, void *handle) {

@@ -216,8 +216,8 @@ static VALUE nx2Bind(VALUE, VALUE button, VALUE key)
     const char *k = NIL_P(key) ? NULL : StringValueCStr(key);
     if (nx2_bind_live(b, k) != 0)
         return Qfalse;
-    nx2_keymap_save(b, k);
-    return Qtrue;
+    /* Live now either way; false tells the menu config.ini was not written */
+    return nx2_keymap_save(b, k) == 0 ? Qtrue : Qfalse;
 }
 
 /* [[button, key], ...] for this game */
@@ -1323,14 +1323,20 @@ extern "C" void nx_mark(const char *what);
 #endif
 
 /* ruby_options with writable copies of the arguments and a NULL at the end,
- * as a real argv. */
+ * as a real argv (Switch: as the ruby-nx bench, which runs). Elsewhere the
+ * arguments are passed as upstream does. */
 static void *nx_ruby_options(std::vector<const char *> &args) {
+#ifdef __SWITCH__
+    /* Ruby may keep pointers to its arguments: the copies stay (called once) */
     static std::vector<char *> argv;
     argv.clear();
     for (const char *a : args)
         argv.push_back(strdup(a));
     argv.push_back(nullptr);
     return ruby_options((int)args.size(), argv.data());
+#else
+    return ruby_options(args.size(), const_cast<char **>(args.data()));
+#endif
 }
 
 static void mriBindingExecute() {

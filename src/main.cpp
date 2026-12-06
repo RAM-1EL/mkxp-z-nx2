@@ -36,6 +36,8 @@
 #include <assert.h>
 #ifdef __SWITCH__
 #include <sys/stat.h>
+#include <dirent.h>
+#include <vector>
 #include "nx_gamefs.h"
 #include "nx2_sd.h"
 #include <strings.h>
@@ -374,6 +376,25 @@ int main(int argc, char *argv[]) {
     Config conf;
     conf.read(argc, argv);
 #ifdef __SWITCH__
+    /* MIDI: the game's own soundfont (mkxp.json) if it names one, else the
+     * first .sf2/.sf3 (by name) of sdmc:/mkxp/soundfonts/, mounted as
+     * SoundFonts/ (sharedstate.cpp). */
+    if (conf.midi.soundFont.empty()) {
+        std::string pick;
+        if (DIR *d = opendir("sdmc:/mkxp/soundfonts")) {
+            while (struct dirent *e = readdir(d)) {
+                size_t l = strlen(e->d_name);
+                if (e->d_name[0] != '.' && l > 4 &&
+                    (!strcasecmp(e->d_name + l - 4, ".sf2") || !strcasecmp(e->d_name + l - 4, ".sf3")) &&
+                    (pick.empty() || strcasecmp(e->d_name, pick.c_str()) < 0))
+                    pick = e->d_name;
+            }
+            closedir(d);
+        }
+        if (!pick.empty())
+            conf.midi.soundFont = "SoundFonts/" + pick;
+        fprintf(stderr, "[nx2] MIDI soundfont: %s\n", pick.empty() ? "none" : conf.midi.soundFont.c_str());
+    }
     /* Run before the game's scripts: switch/nx_compat.rb (Ruby 1.8 fixes,
      * shared with the libretro build), then win32_wrap.rb and kgl2_wrap.rb
      * from scripts/preload, which the libretro core enables by default
@@ -395,11 +416,24 @@ int main(int argc, char *argv[]) {
         for (auto &p : pre) {
             if (p.data == nx_trace_rb && !trace)
                 continue;
-            if (FILE *f = fopen(p.path, "wb")) {
-                fwrite(p.data, 1, p.len, f);
+            /* Written only when this build's copy differs (no SD writes at
+             * every launch) */
+            bool same = false;
+            if (FILE *f = fopen(p.path, "rb")) {
+                std::vector<unsigned char> old(p.len + 1);
+                same = fread(old.data(), 1, old.size(), f) == p.len && !memcmp(old.data(), p.data, p.len);
                 fclose(f);
-                conf.preloadScripts.insert(conf.preloadScripts.begin() + at++, p.path);
             }
+            if (!same) {
+                FILE *f = fopen(p.path, "wb");
+                same = f && fwrite(p.data, 1, p.len, f) == p.len;
+                if (f && fclose(f) != 0)
+                    same = false;
+            }
+            if (same)
+                conf.preloadScripts.insert(conf.preloadScripts.begin() + at++, p.path);
+            else
+                fprintf(stderr, "[nx2] could not write %s\n", p.path);
         }
     }
 #endif
