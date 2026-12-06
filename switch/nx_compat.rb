@@ -1055,18 +1055,30 @@ module NXWin32
     FAKE["#{dll}:xinputsetstate"] = ->(*) { 0 }
   end
 
+  # A game that wraps Win32API.new itself with `alias_method :x, :new` in
+  # its singleton class (Pokemon Insurgence 2.0.3's Platform layer) aliases
+  # this method: its x then runs this method again, whose super runs the
+  # game's new again, endlessly ("stack level too deep", then the game
+  # closed with "exception reentered"). Called again from inside itself,
+  # this method builds the object directly, as Class#new does.
+  CLASS_NEW = ::Class.instance_method(:new)
+
   def new(dll, func, *rest, &blk)
+    return CLASS_NEW.bind_call(self, dll, func, *rest, &blk) if Thread.current[:nx_win32_new]
     key = "#{File.basename(dll.to_s).sub(/\.dll\z/i, "")}:#{func}".downcase
     if (f = FAKE[key])
       NXCompat.log("Win32API #{dll}:#{func} simulated")
       return NXFakeWin32.new(f)
     end
     begin
+      Thread.current[:nx_win32_new] = true
       super
     rescue NameError => e
       raise if e.is_a?(NoMethodError)
       NXCompat.log("Win32API #{dll}:#{func} unavailable, answers 0")
       NXFakeWin32.new(->(*) { 0 })
+    ensure
+      Thread.current[:nx_win32_new] = false
     end
   end
 end
