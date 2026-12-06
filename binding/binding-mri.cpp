@@ -250,6 +250,26 @@ static VALUE nx2KbdInitial(VALUE, VALUE text)
     nx2KbdSetInitial(RB_TYPE_P(text, T_STRING) ? StringValueCStr(text) : "");
     return Qnil;
 }
+/* NX2.xor(data, key): data XOR the key repeated, as a binary string
+ * (nx_compat.rb: Infinite Fusion's Encryption.xor, in Ruby ~2 s). */
+static VALUE nx2Xor(VALUE, VALUE data, VALUE key)
+{
+    StringValue(data);
+    StringValue(key);
+    long n = RSTRING_LEN(data), k = RSTRING_LEN(key);
+    if (k == 0)
+        rb_raise(rb_eArgError, "empty key");
+    VALUE out = rb_str_new(NULL, n);
+    const unsigned char *src = (const unsigned char *)RSTRING_PTR(data);
+    const unsigned char *kp = (const unsigned char *)RSTRING_PTR(key);
+    unsigned char *dst = (unsigned char *)RSTRING_PTR(out);
+    for (long i = 0; i < n; i++)
+        dst[i] = src[i] ^ kp[i % k];
+    RB_GC_GUARD(data);
+    RB_GC_GUARD(key);
+    return out;
+}
+
 struct NxPoolStats { unsigned long long hits, misses, missUs, clearUs; };
 extern NxPoolStats nxPoolStats;
 static VALUE nx2TexPoolStats(VALUE)
@@ -344,6 +364,7 @@ static void mriBindingInit() {
         rb_define_module_function(nx2, "kbd_initial", RUBY_METHOD_FUNC(nx2KbdInitial), 1);
         rb_define_module_function(nx2, "kbd_take_reset", RUBY_METHOD_FUNC(nx2KbdReset), 0);
     rb_define_module_function(nx2, "texpool_stats", RUBY_METHOD_FUNC(nx2TexPoolStats), 0);
+    rb_define_module_function(nx2, "xor", RUBY_METHOD_FUNC(nx2Xor), 2);
     }
 #endif
     

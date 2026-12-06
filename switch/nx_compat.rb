@@ -54,6 +54,7 @@ module NXCompat
   FIXES = {
     ["StringInput", :getc] => method(:fix_getc),
     ["Window_TextEntry_Keyboard", :update] => ->(mod) { fix_text_entry(mod) },
+    ["Object", :map_alt_sprite_letters_for_pokemon] => ->(mod) { fix_alt_sprites(mod) },
     ["String", :getbyte] => ->(mod) { fix_string(mod, :getbyte) },
     ["String", :setbyte] => ->(mod) { fix_string(mod, :setbyte) },
     ["String", :bytesize] => ->(mod) { fix_string(mod, :bytesize) },
@@ -84,6 +85,97 @@ module NXCompat
     mod.send(:prepend, KbdEntry) unless mod.ancestors.include?(KbdEntry)
   end
 
+  # Infinite Fusion reads its 6.6 MB sprite credits CSV (250,000 lines)
+  # again on every call of map_alt_sprite_letters_for_pokemon, ~1 s on the
+  # Switch at each map change. Same answers from an index of the file, built
+  # once and rebuilt if its size or date changes. The first call is checked
+  # against the game's own method; any difference puts the game's back.
+  module AltSprites
+    @index = nil
+    @stamp = nil
+
+    def self.index(path)
+      stamp = [File.size(path), File.mtime(path)]
+      return @index if @index && stamp == @stamp
+      idx = {}
+      File.foreach(path) do |line|
+        row = line.strip.split(",")
+        name = row[0]
+        next unless name
+        base = name.sub(/[a-zA-Z]+\z/, "")
+        (idx[base] ||= []) << [name[base.length..-1], row[2]]
+      end
+      @stamp = stamp
+      @index = idx
+    end
+
+    # nil: let the game's method answer (names ending in a letter or empty).
+    def self.lookup(name)
+      return nil unless name.is_a?(String) && name =~ /[^a-zA-Z]\z/
+      path = ::Settings::CREDITS_FILE_PATH
+      ret = {}
+      (index(path)[name] || []).each { |suffix, v| ret[suffix] = v }
+      ret
+    end
+  end
+
+  def self.fix_alt_sprites(mod)
+    return if @alt_off || !defined?(::Settings::CREDITS_FILE_PATH)
+    orig = mod.instance_method(:map_alt_sprite_letters_for_pokemon)
+    checked = false
+    mod.send(:define_method, :map_alt_sprite_letters_for_pokemon) do |name|
+      fast = (AltSprites.lookup(name) rescue nil)
+      next orig.bind(self).call(name) unless fast
+      unless checked
+        checked = true
+        slow = orig.bind(self).call(name)
+        if slow != fast
+          NXCompat.log("alt sprites index differs for #{name.inspect}, using the game's method")
+          NXCompat.instance_variable_set(:@alt_off, true)
+          mod.send(:define_method, :map_alt_sprite_letters_for_pokemon, orig)
+          mod.send(:private, :map_alt_sprite_letters_for_pokemon)
+          next slow
+        end
+        NXCompat.log("alt sprites index checked (#{name.inspect}: #{fast.size} entries)")
+      end
+      fast
+    end
+    mod.send(:private, :map_alt_sprite_letters_for_pokemon)
+  end
+
+  # Singleton methods: Encryption.xor (Infinite Fusion) decrypts its data
+  # files byte by byte in Ruby (~2 s at startup); NX2.xor does it in C. The
+  # result is compared with the game's method on a sample first.
+  SFIXES = {
+    ["Encryption", :xor] => ->(mod) { fix_xor(mod) },
+  }
+
+  def self.fix_xor(mod)
+    return unless defined?(::NX2) && ::NX2.respond_to?(:xor) && mod.const_defined?(:ENCRYPTION_KEY)
+    key = mod::ENCRYPTION_KEY
+    return unless key.is_a?(Array) && !key.empty? && key.all? { |b| b.is_a?(Integer) && b.between?(0, 255) }
+    kstr = key.pack("C*")
+    orig = mod.method(:xor)
+    sample = (0..255).to_a.pack("C*") * 3 + "Infinite Fusion \u00e9".b
+    raise "result differs from the game's" unless orig.call(sample) == ::NX2.xor(sample, kstr)
+    mod.define_singleton_method(:xor) { |data| ::NX2.xor(data, kstr) }
+  end
+
+  def self.sadded(mod, name)
+    return if @busy
+    fix = SFIXES[[(mod.name rescue nil), name]]
+    return unless fix
+    @busy = true
+    begin
+      fix.call(mod)
+      log("fixed #{mod.name}.#{name}")
+    rescue Exception => e
+      log("#{mod.name}.#{name} not fixed: #{e.class}: #{e.message}")
+    ensure
+      @busy = false
+    end
+  end
+
   def self.added(mod, name)
     return if @busy || !mod.is_a?(Class)
     fix = FIXES[[mod.name, name]]
@@ -108,6 +200,13 @@ class Module
     NXCompat.added(self, name)
   end
   private :method_added
+end
+class Module
+  def singleton_method_added(name)
+    super
+    NXCompat.sadded(self, name)
+  end
+  private :singleton_method_added
 end
 
 # Games written for RPG Maker XP that run at 512x384 (old Essentials, e.g.
