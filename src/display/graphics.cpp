@@ -20,6 +20,9 @@
  */
 
 #include "graphics.h"
+#ifdef __SWITCH__
+#include <EGL/egl.h>
+#endif
 
 #include "alstream.h"
 #include "audio.h"
@@ -1229,6 +1232,10 @@ struct GraphicsPrivate {
             
             SDL_Rect screen = {scOffset.x, scOffset.y, scSize.x, scSize.y};
             threadData->ethread->notifyGameScreenChange(screen);
+#ifdef __SWITCH__
+            fprintf(stderr, "[nx] resize: win %dx%d, game %dx%d drawn at %d,%d size %dx%d\n",
+                    winSize.x, winSize.y, scRes.x, scRes.y, scOffset.x, scOffset.y, scSize.x, scSize.y);
+#endif
         }
 #endif // MKXPZ_RETRO
     }
@@ -1247,6 +1254,25 @@ struct GraphicsPrivate {
     
     void swapGLBuffer() {
 #ifndef MKXPZ_RETRO
+#ifdef __SWITCH__
+        {
+            /* Display bring-up: what GL and EGL really draw into */
+            static int logged;
+            if (logged < 3 || frameCount == 600) {
+                logged++;
+                GLint vp[4] = {0};
+                glGetIntegerv(GL_VIEWPORT, vp);
+                EGLint ew = 0, eh = 0;
+                EGLDisplay ed = eglGetCurrentDisplay();
+                EGLSurface es = eglGetCurrentSurface(EGL_DRAW);
+                eglQuerySurface(ed, es, EGL_WIDTH, &ew);
+                eglQuerySurface(ed, es, EGL_HEIGHT, &eh);
+                fprintf(stderr, "[nx] frame %llu: viewport %d,%d %dx%d, EGL surface %dx%d, win %dx%d, game at %d,%d %dx%d\n",
+                        (unsigned long long)frameCount, vp[0], vp[1], vp[2], vp[3], ew, eh,
+                        winSize.x, winSize.y, scOffset.x, scOffset.y, scSize.x, scSize.y);
+            }
+        }
+#endif
         fpsLimiter.delay();
         SDL_GL_SwapWindow(threadData->window);
 #endif // MKXPZ_RETRO
