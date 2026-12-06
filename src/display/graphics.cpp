@@ -853,6 +853,12 @@ private:
 #define NS_PER_S 1000000000
 
 #ifndef MKXPZ_RETRO
+#ifdef __SWITCH__
+struct NxFrameStats { unsigned long long waitUs, swapUs, swaps; };
+NxFrameStats nxFrameStats;
+unsigned long long nxNowUs();
+#endif
+
 struct FPSLimiter {
     uint64_t lastTickCount;
     
@@ -1251,8 +1257,21 @@ struct GraphicsPrivate {
     
     void swapGLBuffer() {
 #ifndef MKXPZ_RETRO
+#ifdef __SWITCH__
+        /* Time waiting for the frame limiter and in the buffer swap
+         * (NX2.frame_stats, nx_compat.rb's fast forward speed lines). */
+        unsigned long long nxT0 = nxNowUs();
+        fpsLimiter.delay();
+        unsigned long long nxT1 = nxNowUs();
+        SDL_GL_SwapWindow(threadData->window);
+        unsigned long long nxT2 = nxNowUs();
+        nxFrameStats.waitUs += nxT1 - nxT0;
+        nxFrameStats.swapUs += nxT2 - nxT1;
+        nxFrameStats.swaps++;
+#else
         fpsLimiter.delay();
         SDL_GL_SwapWindow(threadData->window);
+#endif
 #endif // MKXPZ_RETRO
         
         ++frameCount;

@@ -311,14 +311,22 @@ module NXFreeze
     return if span < 2.0
     if @logic >= @drawn * 1.3 && @nspeed < 200
       @nspeed += 1
-      NXCompat.log(format("speed: %.1f logic frames/s, %.1f drawn/s (x%.2f of 60); per drawn frame %.1f ms drawing, %.1f ms game logic",
+      fs = (NX2.frame_stats rescue nil)
+      detail = ""
+      if fs && @fs0 && fs[2] > @fs0[2]
+        n = (fs[2] - @fs0[2]).to_f
+        detail = format(" (of which %.1f ms frame limiter wait, %.1f ms buffer swap)",
+                        (fs[0] - @fs0[0]) / 1000.0 / n, (fs[1] - @fs0[1]) / 1000.0 / n)
+      end
+      NXCompat.log(format("speed: %.1f logic frames/s, %.1f drawn/s (x%.2f of 60); per drawn frame %.1f ms drawing%s, %.1f ms game logic",
                           @logic / span, @drawn / span, @logic / span / 60.0,
-                          @draw_s * 1000 / @drawn, (span - @draw_s) * 1000 / @drawn))
+                          @draw_s * 1000 / @drawn, detail, (span - @draw_s) * 1000 / @drawn))
     end
     @logic = 0
     @drawn = 0
     @draw_s = 0.0
     @win = t
+    @fs0 = (NX2.frame_stats rescue nil)
   end
 end
 

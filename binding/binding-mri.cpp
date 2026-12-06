@@ -277,6 +277,13 @@ static VALUE nx2TexPoolStats(VALUE)
     NxPoolStats s = nxPoolStats;
     return rb_ary_new3(4, ULL2NUM(s.hits), ULL2NUM(s.misses), ULL2NUM(s.missUs), ULL2NUM(s.clearUs));
 }
+struct NxFrameStats { unsigned long long waitUs, swapUs, swaps; };
+extern NxFrameStats nxFrameStats;
+static VALUE nx2FrameStats(VALUE)
+{
+    NxFrameStats s = nxFrameStats;
+    return rb_ary_new3(3, ULL2NUM(s.waitUs), ULL2NUM(s.swapUs), ULL2NUM(s.swaps));
+}
 static VALUE nx2KbdReset(VALUE)
 {
     return nx2KbdTakeReset() ? Qtrue : Qfalse;
@@ -364,6 +371,7 @@ static void mriBindingInit() {
         rb_define_module_function(nx2, "kbd_initial", RUBY_METHOD_FUNC(nx2KbdInitial), 1);
         rb_define_module_function(nx2, "kbd_take_reset", RUBY_METHOD_FUNC(nx2KbdReset), 0);
     rb_define_module_function(nx2, "texpool_stats", RUBY_METHOD_FUNC(nx2TexPoolStats), 0);
+    rb_define_module_function(nx2, "frame_stats", RUBY_METHOD_FUNC(nx2FrameStats), 0);
     rb_define_module_function(nx2, "xor", RUBY_METHOD_FUNC(nx2Xor), 2);
     }
 #endif

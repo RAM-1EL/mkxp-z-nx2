@@ -865,6 +865,14 @@ static SDL_GLContext initGL(SDL_Window *win, Config &conf,
 
   bool vsync = conf.vsync || conf.syncToRefreshrate;
   SDL_GL_SetSwapInterval(vsync ? 1 : 0);
+#ifdef __SWITCH__
+  {
+    SDL_DisplayMode dm;
+    int rr = SDL_GetCurrentDisplayMode(0, &dm) == 0 ? dm.refresh_rate : -1;
+    Debug() << "[nx] swap interval asked" << (vsync ? 1 : 0) << "got" << SDL_GL_GetSwapInterval()
+            << ", display refresh" << rr << "Hz";
+  }
+#endif
 
   // GLDebugLogger dLogger;
   return glCtx;
