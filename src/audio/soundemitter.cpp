@@ -35,6 +35,7 @@
 #  include "sandbox-serial-util.h"
 #elif defined(MKXPZ_SNDFILE)
 #  include <sndfile.hh>
+#  include <cmath>
 #else
 #  include <SDL_sound.h>
 #endif // MKXPZ_RETRO
@@ -219,45 +220,41 @@ struct SoundOpenHandler : FileSystem::OpenHandler
 			SndfileHandle handle(sfvirtual, &ops);
 			if (!(errnum = handle.error()))
 			{
-				/* Vorbis and MP3 are decoded as floats: without clipping,
-				 * libsndfile wraps samples past 1.0 around when converting
-				 * to 16 bits (Infinite Fusion's loud cries crackled). */
-				handle.command(SFC_SET_CLIPPING, NULL, SF_TRUE);
+				/* Read as floats and clip ourselves: converting to 16 bits,
+				 * libsndfile's Vorbis decoder wraps samples past full scale
+				 * around (+32767 becomes -32767) and ignores SFC_SET_CLIPPING,
+				 * so Infinite Fusion's loud OGG cries crackled. */
 				uint8_t sampleSize = 2;
 				uint32_t sampleCount = (uint32_t)handle.frames() * (uint32_t)handle.channels();
+				float *fbuf = (float *)std::malloc(sizeof(float) * sampleCount);
 				int16_t *buf = (int16_t *)std::malloc(sampleSize * sampleCount);
-				if (buf)
+				if (fbuf && buf)
 				{
 					buffer = new SoundBuffer;
 					ALenum alFormat = chooseALFormat(sampleSize, handle.channels());
 					/* frames() is an estimate for compressed files: only
 					 * what was decoded is played (the rest was garbage). */
-					sf_count_t got = handle.read(buf, sampleCount);
+					sf_count_t got = handle.read(fbuf, sampleCount);
 					if (got < 0)
 						got = 0;
 					sampleCount = (uint32_t)got - (uint32_t)got % (uint32_t)handle.channels();
+					uint32_t clipped = 0;
+					for (uint32_t i = 0; i < sampleCount; ++i)
+					{
+						float v = fbuf[i] * 32767.0f;
+						if (v > 32767.0f) { v = 32767.0f; ++clipped; }
+						else if (v < -32768.0f) { v = -32768.0f; ++clipped; }
+						buf[i] = (int16_t)lrintf(v);
+					}
 					buffer->bytes = sampleSize * sampleCount;
 					AL::Buffer::uploadData(buffer->alBuffer, alFormat, buf,
 					                       buffer->bytes, handle.samplerate());
-					/* How loud the sound is, to tell a saturated file from a
-					 * mixing problem in the log. */
-					uint32_t clipped = 0;
-					int peak = 0;
-					for (uint32_t i = 0; i < sampleCount; ++i)
-					{
-						int v = buf[i] < 0 ? -(int)buf[i] : buf[i];
-						if (v > peak)
-							peak = v;
-						if (v >= 32767)
-							++clipped;
-					}
-					Debug() << "[nx] se:" << (int)handle.samplerate() << "Hz"
-					        << (int)handle.channels() << "ch" << sampleCount
-					        << "samples, peak" << peak << "clipped" << clipped
-					        << "frames est." << (long long)handle.frames();
-					std::free(buf);
+					if (clipped)
+						Debug() << "[nx] se: clipped" << clipped << "samples";
 					ok = true;
 				}
+				std::free(fbuf);
+				std::free(buf);
 			}
 		}
 		SDL_RWclose(&ops);
@@ -353,9 +350,6 @@ SoundBuffer *SoundEmitter::allocateBuffer(const std::string &filename)
 	{
 		/* Buffer not in cache, needs to be loaded */
 		SoundOpenHandler handler;
-#if !defined(MKXPZ_RETRO) && defined(MKXPZ_SNDFILE)
-		Debug() << "[nx] se load:" << filename;
-#endif
 #ifdef MKXPZ_RETRO
 		mkxp_retro::fs->openRead(handler, filename.c_str()); // TODO: move into shState
 #else
