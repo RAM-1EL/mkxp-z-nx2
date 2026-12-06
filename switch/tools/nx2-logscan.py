@@ -85,7 +85,7 @@ def main():
     # --- Fin de session
     print("\n== Fin de session")
     ending = [l for l in out if "game ending:" in l]
-    exits = [l for l in out if re.search(r"\] f\d+ (exit|exit!|abort|Process\.\w+)\(", l)]
+    exits = [l for l in out if re.search(r"\] f\d+(?: t[\d.]+)? (exit|exit!|abort|Process\.\w+)\(", l)]
     if ending:
         print("   " + short(ending[-1], 400))
         for l in exits[-3:]:
@@ -108,7 +108,7 @@ def main():
     win32 = Counter()
     missing = OrderedDict()
     for l in out:
-        m = re.search(r"\] f(\d+) raise (\S+): (.*) at (\S+)$", l)
+        m = re.search(r"\] f(\d+)(?: t[\d.]+)? raise (\S+): (.*) at (\S+)$", l)
         if not m:
             continue
         frame, cls, text, where = m.groups()
@@ -161,21 +161,34 @@ def main():
 
     # --- Pauses
     slow = []
+    kbd = None  # how long the Switch keyboard stayed open, if it just closed
     for l in out:
-        m = re.search(r"\] f(\d+) slow: (\d+) ms between updates, from (.*) to (.*)$", l)
-        if m and int(m.group(2)) >= 200:
-            slow.append((int(m.group(2)), m.group(1), m.group(3), m.group(4)))
+        k = re.search(r"\[swkbd\] keyboard open (\d+) ?ms", l)
+        if k:
+            kbd = int(k.group(1))
+            continue
+        m = re.search(r"\] f(\d+)(?: t([\d.]+))? slow: (\d+) ms between updates, from (.*) to (.*)$", l)
+        if not m:
+            continue
+        ms = int(m.group(3))
+        note = ""
+        if kbd is not None and kbd <= ms <= kbd + 1500:
+            note = f"  (clavier Switch ouvert {kbd} ms : attente du joueur, pas un gel)"
+        kbd = None
+        if ms >= 200:
+            when = f" à {float(m.group(2)):.1f} s" if m.group(2) else ""
+            slow.append((ms, m.group(1) + when + note, m.group(4), m.group(5)))
     slow.sort(key=lambda x: -x[0])
     show("Pauses de 200 ms ou plus entre deux images (les plus longues d'abord)", slow, all_items,
          lambda s: f"{s[0]:>6} ms  f{s[1]}\n            avant : {short(s[2], 200)}\n            après : {short(s[3], 200)}")
 
     reads = []
     for l in out:
-        m = re.search(r"\] f(\d+)\s+(.*) took ([\d.]+) ms", l)
+        m = re.search(r"\] f(\d+)(?: t[\d.]+)?\s+(.*) took ([\d.]+) ms", l)
         if m:
             reads.append((float(m.group(3)), m.group(1), m.group(2)))
             continue
-        m = re.search(r"\] f(\d+)\s+loaded in ([\d.]+) ms", l)
+        m = re.search(r"\] f(\d+)(?: t[\d.]+)?\s+loaded in ([\d.]+) ms", l)
         if m and float(m.group(2)) >= 50:
             reads.append((float(m.group(2)), m.group(1), "image (Bitmap.new de la ligne précédente)"))
     reads.sort(key=lambda x: -x[0])
@@ -185,13 +198,14 @@ def main():
     # --- Performances
     perf = []
     for l in out:
-        m = re.search(r"\] f(\d+) perf: fps ([\d.]+) target (\S+) worst (\d+) ms gc \+(\d+) heap (\d+)"
-                      r"(?: mem ([\d.]+)/([\d.]+) MB)?", l)
+        m = re.search(r"\] f(\d+)(?: t[\d.]+)? perf: fps ([\d.]+) target (\S+) worst (\d+) ms gc \+(\d+) heap (\d+)"
+                      r"(?: mem ([\d.]+)/([\d.]+) MB)?(?: bitmaps (-?\d+) live)?", l)
         if m:
-            f, fps, tgt, worst, gc, heap, used, total = m.groups()
+            f, fps, tgt, worst, gc, heap, used, total, bmp = m.groups()
             perf.append(dict(f=int(f), fps=float(fps), tgt=float(tgt) if tgt.replace(".", "").isdigit() else None,
                              worst=int(worst), gc=int(gc), heap=int(heap),
-                             used=float(used) if used else None, total=float(total) if total else None))
+                             used=float(used) if used else None, total=float(total) if total else None,
+                             bmp=int(bmp) if bmp else None))
     print(f"\n== Performances (fenêtres de 10 s : {len(perf)}, soit ~{len(perf) * 10 // 60} min)")
     if perf:
         avg = sum(p["fps"] for p in perf) / len(perf)
@@ -213,6 +227,10 @@ def main():
                 slope = (tail[-1]["used"] - tail[0]["used"]) / hours if hours else 0
                 verdict = "FUITE PROBABLE" if slope > 20 else "stable"
                 print(f"   tendance après 5 min : {slope:+.0f} Mo/heure ({verdict})")
+        bmps = [p for p in perf if p["bmp"] is not None]
+        if bmps:
+            print(f"   bitmaps vivants : début {bmps[0]['bmp']}, pic {max(p['bmp'] for p in bmps)}, fin {bmps[-1]['bmp']}"
+                  " (une hausse continue = bitmaps jamais libérés)")
             if peak > 0.85 * mem[0]["total"]:
                 print("   ATTENTION : plus de 85 % de la mémoire utilisée")
         heap = [p["heap"] for p in perf]

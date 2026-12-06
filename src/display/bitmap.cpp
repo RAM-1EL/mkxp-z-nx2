@@ -1027,8 +1027,12 @@ namespace {
         size_t bytes;
     };
 
-    const size_t DECODED_CACHE_BYTES = 64 * 1024 * 1024;
-    const size_t DECODED_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+    /* Infinite Fusion's tilesets are 256x35968 (37 MB decoded, 220 ms to
+     * decode, reloaded on every map change) and its sprite sheets 1920x2784
+     * (21 MB): the first limits (64 MB, 8 MB per image) never kept them.
+     * The process has ~9 GB and the game used 1.4 GB. */
+    const size_t DECODED_CACHE_BYTES = 512 * 1024 * 1024;
+    const size_t DECODED_IMAGE_MAX_BYTES = 64 * 1024 * 1024;
     std::list<DecodedSurface> decoded_list;
     std::unordered_map<std::string, std::list<DecodedSurface>::iterator> decoded_index;
     size_t decoded_bytes = 0;

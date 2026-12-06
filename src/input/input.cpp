@@ -1497,6 +1497,25 @@ static Uint32 nxLastAsk, nxKbdClosed;
 static std::string nxPending;
 static SDL_Scancode nxKeyAfter = SDL_SCANCODE_UNKNOWN;
 
+/* The text already in the game's entry field (Essentials pre-fills the
+ * current name, e.g. "Red"): nx_compat.rb hands it over when the field is
+ * created, the keyboard opens with it, and the field is emptied before the
+ * keyboard's result is typed in (it was appended: "RedL"). */
+static std::string nxKbdInitial;
+static bool nxKbdReset;
+
+void nx2KbdSetInitial(const char *text)
+{
+    nxKbdInitial = text ? text : "";
+}
+
+bool nx2KbdTakeReset()
+{
+    bool r = nxKbdReset;
+    nxKbdReset = false;
+    return r;
+}
+
 static Uint32 nxKeyUp(Uint32, void *sc)
 {
     SDL_Event e;
@@ -1530,12 +1549,18 @@ static void nxShowKeyboard()
     if (R_SUCCEEDED(rc)) {
         swkbdConfigMakePresetDefault(&kbd);
         swkbdConfigSetStringLenMax(&kbd, 32);
+        if (!nxKbdInitial.empty())
+            swkbdConfigSetInitialText(&kbd, nxKbdInitial.c_str());
+        Uint32 kbdT0 = SDL_GetTicks();
         rc = swkbdShow(&kbd, out, sizeof(out));
         swkbdClose(&kbd);
+        // nx2-logscan.py marks the trace's "slow" pause that matches this.
+        Debug() << "[swkbd] keyboard open" << (unsigned)(SDL_GetTicks() - kbdT0) << "ms";
     }
     if (R_SUCCEEDED(rc)) {
         Debug() << "[swkbd] text entered:" << out;
         nxPending = out;
+        nxKbdReset = true;
         nxKeyAfter = SDL_SCANCODE_RETURN;
     } else if (rc == MAKERESULT(Module_Libnx, LibnxError_LibAppletBadExit)) {
         Debug() << "[swkbd] cancelled";
@@ -1546,7 +1571,9 @@ static void nxShowKeyboard()
         Debug() << "[swkbd] failed, rc" << (unsigned)rc << "- entering \"Player\"";
         nxPending = "Player";
         nxKeyAfter = SDL_SCANCODE_RETURN;
+        nxKbdReset = true;
     }
+    nxKbdInitial.clear();
     if (nxPending.empty() && nxKeyAfter != SDL_SCANCODE_UNKNOWN) {
         nxPressKey(nxKeyAfter);
         nxKeyAfter = SDL_SCANCODE_UNKNOWN;

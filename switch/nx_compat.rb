@@ -53,10 +53,36 @@ module NXCompat
 
   FIXES = {
     ["StringInput", :getc] => method(:fix_getc),
+    ["Window_TextEntry_Keyboard", :update] => method(:fix_text_entry),
     ["String", :getbyte] => ->(mod) { fix_string(mod, :getbyte) },
     ["String", :setbyte] => ->(mod) { fix_string(mod, :setbyte) },
     ["String", :bytesize] => ->(mod) { fix_string(mod, :bytesize) },
   }
+
+  # Essentials' keyboard text field (names, etc.) starts with the current
+  # text ("Red"): the Switch keyboard opens with it, and its result replaces
+  # the field instead of being appended to it ("RedL").
+  module KbdEntry
+    def initialize(*a, &b)
+      super
+      NX2.kbd_initial(text.to_s) rescue nil
+    end
+
+    def text=(v)
+      super
+      NX2.kbd_initial(text.to_s) rescue nil
+    end
+
+    def update
+      self.text = "" if (NX2.kbd_take_reset rescue false)
+      super
+    end
+  end
+
+  def self.fix_text_entry(mod)
+    return unless defined?(::NX2) && ::NX2.respond_to?(:kbd_take_reset)
+    mod.send(:prepend, KbdEntry) unless mod.ancestors.include?(KbdEntry)
+  end
 
   def self.added(mod, name)
     return if @busy || !mod.is_a?(Class)

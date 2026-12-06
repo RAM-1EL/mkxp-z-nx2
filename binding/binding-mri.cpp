@@ -240,6 +240,21 @@ static VALUE nx2RgssVersion(VALUE)
     return INT2FIX(rgssVer);
 }
 
+/* Text entry (nx_compat.rb): the field's current text for the system
+ * keyboard, and whether the field must be emptied before the keyboard's
+ * text is typed in. Defined in src/input/input.cpp. */
+void nx2KbdSetInitial(const char *text);
+bool nx2KbdTakeReset();
+static VALUE nx2KbdInitial(VALUE, VALUE text)
+{
+    nx2KbdSetInitial(RB_TYPE_P(text, T_STRING) ? StringValueCStr(text) : "");
+    return Qnil;
+}
+static VALUE nx2KbdReset(VALUE)
+{
+    return nx2KbdTakeReset() ? Qtrue : Qfalse;
+}
+
 /* [used, total] bytes of process memory, or nil (nx_trace.rb perf lines). */
 extern "C" int nx2_mem_info(unsigned long long *used, unsigned long long *total);
 static VALUE nx2Memory(VALUE)
@@ -319,6 +334,8 @@ static void mriBindingInit() {
         rb_define_module_function(nx2, "game", RUBY_METHOD_FUNC(nx2Game), 0);
         rb_define_module_function(nx2, "rgss_version", RUBY_METHOD_FUNC(nx2RgssVersion), 0);
         rb_define_module_function(nx2, "memory", RUBY_METHOD_FUNC(nx2Memory), 0);
+        rb_define_module_function(nx2, "kbd_initial", RUBY_METHOD_FUNC(nx2KbdInitial), 1);
+        rb_define_module_function(nx2, "kbd_take_reset", RUBY_METHOD_FUNC(nx2KbdReset), 0);
     }
 #endif
     

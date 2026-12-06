@@ -32,6 +32,9 @@ module NXTrace
     nil
   end
 
+  # Trace lines carry the seconds since the trace started ("t12.345").
+  T0 = now || 0.0
+
   # "  took N ms" after a call that lasted at least min_ms.
   def self.took(what, t, min_ms)
     return unless t && (n = now)
@@ -41,7 +44,8 @@ module NXTrace
   end
 
   def self.log(s)
-    $stdout.puts("[trace] f#{Graphics.frame_count rescue '?'} #{s}")
+    t = now
+    $stdout.puts("[trace] f#{Graphics.frame_count rescue '?'}#{t ? format(' t%.3f', t - T0) : ''} #{s}")
     $stdout.flush
   rescue Exception
   end
@@ -119,7 +123,22 @@ module NXTrace
   end
 end
 
+module NXTrace
+  # Bitmaps created and disposed, for the perf line (leaks).
+  @bmp_new = 0
+  @bmp_gone = 0
+  class << self
+    attr_accessor :bmp_new, :bmp_gone
+  end
+end
+
 class Bitmap
+  alias_method :nx_trace_dispose, :dispose
+  def dispose(*a)
+    NXTrace.bmp_gone += 1 unless (disposed? rescue true)
+    nx_trace_dispose(*a)
+  end
+
   alias_method :nx_trace_initialize, :initialize
   def initialize(*a)
     info = a[0].is_a?(String) ? " " + NXTrace.file_info(a[0]) : ""
@@ -127,6 +146,7 @@ class Bitmap
     NXTrace.maybe_detail(a[0])
     t = Process.clock_gettime(Process::CLOCK_MONOTONIC) rescue nil
     r = nx_trace_initialize(*a)
+    NXTrace.bmp_new += 1
     if t && a[0].is_a?(String)
       ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t) * 1000).round(1)
       NXTrace.log("  loaded in #{ms} ms") if ms >= 5
@@ -381,9 +401,12 @@ module NXTrace
     mem = (NX2.memory rescue nil)
     mb = mem ? format(" mem %.1f/%.1f MB", mem[0] / 1048576.0, mem[1] / 1048576.0) : ""
     gc = GC.count
-    log(format("perf: fps %.1f target %s worst %d ms gc +%d heap %d%s",
+    log(format("perf: fps %.1f target %s worst %d ms gc +%d heap %d%s bitmaps %d live (+%d -%d)",
                @perf_n / span, (Graphics.frame_rate rescue "?"), (@perf_worst * 1000).round,
-               gc - @perf_gc, (GC.stat(:heap_live_slots) rescue 0), mb))
+               gc - @perf_gc, (GC.stat(:heap_live_slots) rescue 0), mb,
+               bmp_new - bmp_gone, bmp_new - (@perf_bn || 0), bmp_gone - (@perf_bg || 0)))
+    @perf_bn = bmp_new
+    @perf_bg = bmp_gone
     @perf_t0 = after
     @perf_n = 0
     @perf_worst = 0.0
