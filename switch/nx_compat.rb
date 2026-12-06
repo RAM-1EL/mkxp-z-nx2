@@ -184,7 +184,61 @@ module NXCompat
   # result is compared with the game's method on a sample first.
   SFIXES = {
     ["Encryption", :xor] => ->(mod) { fix_xor(mod) },
+    ["MapFactoryHelper", :getMapDims] => ->(mod) { fix_map_dims(mod) },
   }
+
+  # Essentials' MapFactoryHelper.getMapDims loads a whole map file to learn
+  # its width and height: the first map with connections loads every
+  # connected map (Pokemon Uranium: 32 maps, 2.8 MB, a 320 ms freeze on
+  # entering Moki Town). Both values are read from the file's bytes instead:
+  # the map's @width/@height and its tile Table's header must agree, or the
+  # game's method answers.
+  LOAD_DATA = (::Kernel.instance_method(:load_data) rescue nil)
+  MAP_DIMS = {}
+
+  def self.marshal_int(s, i)
+    c = s.getbyte(i)
+    return nil unless c
+    c -= 256 if c > 127
+    return [0, i + 1] if c == 0
+    return [c - 5, i + 1] if c > 4 && c < 128
+    return nil unless c.between?(1, 4)
+    v = 0
+    c.times { |k| v |= s.getbyte(i + 1 + k) << (8 * k) }
+    [v, i + 1 + c]
+  end
+
+  def self.map_dims_from(raw)
+    w = h = nil
+    { "@width" => :w, "@height" => :h }.each do |name, key|
+      j = raw.rindex([name.size + 5].pack("C") + name + "i")
+      return nil unless j
+      v, = marshal_int(raw, j + 1 + name.size + 1)
+      key == :w ? (w = v) : (h = v)
+    end
+    t = raw.index("Table")
+    return nil unless t && raw.index("Table", t + 1).nil?
+    _len, k = marshal_int(raw, t + 5)
+    return nil unless k
+    _dim, xs, ys = raw.byteslice(k, 12).to_s.unpack("l<3")
+    return nil unless w && h && w > 0 && h > 0 && xs == w && ys == h
+    [w, h]
+  end
+
+  def self.fix_map_dims(mod)
+    return unless LOAD_DATA
+    orig = mod.method(:getMapDims)
+    mod.define_singleton_method(:getMapDims) do |id|
+      d = MAP_DIMS[id]
+      d ||= begin
+        raw = LOAD_DATA.bind_call(self, format("Data/Map%03d.rxdata", id), true)
+        MAP_DIMS[id] = NXCompat.map_dims_from(raw) if raw.is_a?(String)
+      rescue StandardError
+        nil
+      end
+      d ? d.dup : orig.call(id)
+    end
+  end
 
   def self.fix_xor(mod)
     return unless defined?(::NX2) && ::NX2.respond_to?(:xor) && mod.const_defined?(:ENCRYPTION_KEY)
