@@ -180,9 +180,22 @@ int rgssThreadFun(void *userdata) {
      * around the audio quality issues and inconsistent detection of whether or
      * not the user is using headphones once we have positional audio support. */
     ALC_HRTF_SOFT, ALC_FALSE,
+#ifdef __SWITCH__
+    /* Nothing after OpenAL limits the mix on the Switch (Windows' mixer does
+     * it on PC): Infinite Fusion's fusion cries, two loud sounds at once over
+     * the music, went past full scale and were clipped hard, a crackle. */
+    ALC_OUTPUT_LIMITER_SOFT, ALC_TRUE,
+#endif
     0
   };
   ALCcontext *alcCtx = alcCreateContext(threadData->alcDev, attrs);
+#ifdef __SWITCH__
+  if (alcCtx) {
+    ALCint lim = -1;
+    alcGetIntegerv(threadData->alcDev, ALC_OUTPUT_LIMITER_SOFT, 1, &lim);
+    Debug() << "[nx] audio output limiter:" << (lim == ALC_TRUE ? "on" : "off");
+  }
+#endif
 
   if (!alcCtx) {
     rgssThreadError(threadData, "Error creating OpenAL context");

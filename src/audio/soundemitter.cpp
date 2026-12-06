@@ -239,6 +239,22 @@ struct SoundOpenHandler : FileSystem::OpenHandler
 					buffer->bytes = sampleSize * sampleCount;
 					AL::Buffer::uploadData(buffer->alBuffer, alFormat, buf,
 					                       buffer->bytes, handle.samplerate());
+					/* How loud the sound is, to tell a saturated file from a
+					 * mixing problem in the log. */
+					uint32_t clipped = 0;
+					int peak = 0;
+					for (uint32_t i = 0; i < sampleCount; ++i)
+					{
+						int v = buf[i] < 0 ? -(int)buf[i] : buf[i];
+						if (v > peak)
+							peak = v;
+						if (v >= 32767)
+							++clipped;
+					}
+					Debug() << "[nx] se:" << (int)handle.samplerate() << "Hz"
+					        << (int)handle.channels() << "ch" << sampleCount
+					        << "samples, peak" << peak << "clipped" << clipped
+					        << "frames est." << (long long)handle.frames();
 					std::free(buf);
 					ok = true;
 				}
@@ -337,6 +353,9 @@ SoundBuffer *SoundEmitter::allocateBuffer(const std::string &filename)
 	{
 		/* Buffer not in cache, needs to be loaded */
 		SoundOpenHandler handler;
+#if !defined(MKXPZ_RETRO) && defined(MKXPZ_SNDFILE)
+		Debug() << "[nx] se load:" << filename;
+#endif
 #ifdef MKXPZ_RETRO
 		mkxp_retro::fs->openRead(handler, filename.c_str()); // TODO: move into shState
 #else
