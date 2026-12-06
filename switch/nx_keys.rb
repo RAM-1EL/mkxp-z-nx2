@@ -48,6 +48,8 @@ module NXKeys
     vp = Viewport.new(0, 0, w, h)
     vp.z = 0x7fffffff
     sp = Sprite.new(vp)
+    @sprite = sp
+    @viewport = vp
     sp.bitmap = Bitmap.new(w, h)
     draw(sp.bitmap)
     sent = nil
@@ -87,6 +89,8 @@ module NXKeys
             @msg = "#{bname(button)} : touche #{label(key)} retirée"
           elsif NX2.bind(button, key)
             @msg = "#{bname(button)} = #{label(key)} (enregistré pour ce jeu)"
+          elsif NX2.bindings.any? { |b, k| b.casecmp(button) == 0 && k.casecmp(key) == 0 }
+            @msg = "#{bname(button)} = #{label(key)} (pas enregistré : config.ini illisible)"
           else
             @msg = "Impossible d'assigner #{bname(button)}"
           end
@@ -101,9 +105,7 @@ module NXKeys
       end
       draw(sp.bitmap) if redraw
     end
-    sp.bitmap.dispose
-    sp.dispose
-    vp.dispose
+    close_overlay
     # One more frame without the overlay, then the key: the game reads it
     # on its next Input.update.
     update.call
@@ -111,11 +113,23 @@ module NXKeys
       NX2.press_key(sent)
       NXCompat.log("key menu: #{sent}") if defined?(NXCompat)
     end
-  rescue Exception => e
+  rescue StandardError => e
+    # The menu's own failures stay here; SystemExit and mkxp-z's Reset
+    # (raised by Graphics.update) go on to the game, as without the menu.
     NXCompat.log("key menu failed: #{e.class}: #{e.message}") if defined?(NXCompat)
   ensure
+    close_overlay
     NX2.capture_stop
     @open = false
+  end
+
+  def self.close_overlay
+    if @sprite && !@sprite.disposed?
+      @sprite.bitmap.dispose if @sprite.bitmap && !@sprite.bitmap.disposed?
+      @sprite.dispose
+    end
+    @viewport.dispose if @viewport && !@viewport.disposed?
+    @sprite = @viewport = nil
   end
 
   BNAMES = { "PLUS" => "+", "MINUS" => "-", "LSTICK" => "Stick G", "RSTICK" => "Stick D",
@@ -208,7 +222,9 @@ class << Graphics
   alias_method :nx_keys_update, :update
   def update(*args)
     nx_keys_update(*args)
-    if !NXKeys.open? && NX2.menu_requested?
+    # Opened from the game's main code only (not from a thread nx_compat.rb
+    # runs as a fiber)
+    if !NXKeys.open? && !(defined?(NXThreads) && NXThreads.current) && NX2.menu_requested?
       NXKeys.run(method(:nx_keys_update))
     end
   end

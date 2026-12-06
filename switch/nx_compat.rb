@@ -1,9 +1,21 @@
-# nx_compat.rb: written by mkxp-z NX as a preload script (frontend_compat =
-# on, the default). Fixes for games written for Ruby 1.8 (RPG Maker XP) that
-# run on mkxp-z's Ruby 3. Each fix applies when the game defines the method
-# it fixes, and only changes what Ruby 1.8 did differently.
+# nx_compat.rb: preload script of mkxp-z NX2 (always run) and of the libretro
+# build (frontend_compat = on, the default). Fixes for games written for Ruby
+# 1.8 (RPG Maker XP) or for Windows that run on mkxp-z's Ruby 3 on the
+# Switch. Each fix applies when the game needs it, and only changes what
+# differs from Windows.
 module NXCompat
   @busy = false
+
+  # Games made for Ruby 3 (Essentials v19 and later, on mkxp-z) expect Ruby 3
+  # behaviour: the Ruby 1.8 fixes below leave them alone.
+  def self.ruby3_game?
+    defined?(::Essentials::VERSION) ? true : false
+  end
+
+  # 1 (XP), 2 (VX), 3 (VX Ace)
+  def self.rgss
+    @rgss ||= defined?(::NX2) && ::NX2.respond_to?(:rgss_version) ? ::NX2.rgss_version : (defined?(::RGSS_VERSION) ? 3 : 1)
+  end
 
   # Old Pokémon Essentials (v15-v17) read its binary data (dexdata.dat,
   # moves.dat...) through StringInput#getc, which returns @string[@pos]. In
@@ -24,7 +36,7 @@ module NXCompat
     mod.send(:alias_method, orig, :getc)
     mod.send(:define_method, :getc) do |*a|
       c = send(orig, *a)
-      c.is_a?(String) && !c.empty? ? c.unpack1("C") : c
+      c.is_a?(String) && !c.empty? && !NXCompat.ruby3_game? ? c.unpack1("C") : c
     end
   end
 
@@ -84,7 +96,7 @@ module NXScreen
   RESIZE = Graphics.method(:resize_screen) rescue nil
 
   def self.check
-    return unless RESIZE
+    return unless RESIZE && NXCompat.rgss == 1
     w = Graphics.width
     h = Graphics.height
     return unless w.is_a?(Integer) && h.is_a?(Integer) && w >= 160 && h >= 120 && w <= 4096 && h <= 4096
@@ -122,13 +134,311 @@ end
 class << Graphics
   alias_method :nx_screen_update, :update
   def update(*args)
+    # In an emulated thread: the frame belongs to the game's main code, the
+    # thread waits for the next one.
+    if (t = NXThreads.current)
+      return NXThreads.yield_from(t, 0.0)
+    end
     NXScreen.check
     if NXQuiet.dropped != @nx_quiet_logged
       @nx_quiet_logged = NXQuiet.dropped
       NXCompat.log("#{@nx_quiet_logged} constant redefinition warnings hidden so far")
     end
-    nx_screen_update(*args)
+    ret = nx_screen_update(*args)
+    NXThreads.tick
+    ret
   end
+end
+
+# File.rename onto an existing file: Windows replaces it, the Switch's SD
+# card refuses (Errno::EEXIST), e.g. for a save written to a temporary file
+# first. The old file is set aside until the new one is in place. (The
+# game's archive, game:/, already does this itself.)
+class << File
+  alias_method :nx_compat_rename, :rename
+  def rename(from, to)
+    nx_compat_rename(from, to)
+  rescue Errno::EEXIST, Errno::EACCES
+    raise unless File.file?(to) && File.exist?(from) && File.expand_path(from).casecmp(File.expand_path(to)) != 0
+    aside = "#{to}.nx2-old"
+    File.delete(aside) if File.exist?(aside)
+    nx_compat_rename(to, aside)
+    begin
+      nx_compat_rename(from, to)
+    rescue Exception
+      nx_compat_rename(aside, to)
+      raise
+    end
+    File.delete(aside)
+    0
+  end
+end
+
+# Thread.new: ruby-nx's Ruby has no threads (NotImplementedError). Games use
+# them for loading screens, music fades, timers or Essentials' F12 fix. Each
+# Thread.new becomes a Fiber run cooperatively: it starts at once, and runs
+# again after each Graphics.update until it gives the hand back (sleep,
+# Thread.pass, Graphics.update or Fiber end). A thread that loops without
+# any of these blocks the game, as it would block one core on Windows.
+module NXThreads
+  class Kill < Exception; end
+
+  @live = []
+  @current = []
+  @native = true
+  class << self
+    attr_accessor :native
+    attr_reader :live
+
+    def current
+      @current.last
+    end
+
+    def now
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    def run(t)
+      with_current(t) { t.nx_resume }
+    end
+
+    def with_current(t)
+      @current.push(t)
+      yield
+    ensure
+      @current.pop
+    end
+
+    # After each Graphics.update: every thread that is due runs once.
+    def tick
+      return if @live.empty?
+      @live.dup.each { |t| run(t) if t.nx_due? && !@current.include?(t) }
+      @live.reject! { |t| !t.alive? }
+    end
+
+    def add(t)
+      @live << t
+    end
+
+    # Waits for the hand back from the running thread (sleep, pass...).
+    def yield_from(t, wake)
+      t.nx_wake = wake
+      Fiber.yield
+    end
+  end
+
+  class EmuThread
+    attr_accessor :nx_wake, :name, :priority, :abort_on_exception, :report_on_exception
+
+    def initialize(args, blk)
+      @locals = {}
+      @vars = {}
+      @nx_wake = 0.0
+      @priority = 0
+      @report_on_exception = true
+      @fiber = Fiber.new do
+        begin
+          @value = blk.call(*args)
+        rescue Kill
+        rescue Exception => e
+          @error = e
+          NXCompat.log("thread failed: #{e.class}: #{e.message}") if @report_on_exception
+        ensure
+          @done = true
+        end
+        nil
+      end
+      NXThreads.add(self)
+      NXThreads.run(self)
+    end
+
+    def nx_resume
+      return if @done || !@fiber.alive?
+      @nx_wake = 0.0
+      @fiber.resume
+    end
+
+    def nx_due?
+      !@done && NXThreads.now >= @nx_wake
+    end
+
+    def alive?
+      !@done
+    end
+
+    def status
+      return (@error ? nil : false) if @done
+      NXThreads.current.equal?(self) ? "run" : (@nx_wake > NXThreads.now ? "sleep" : "run")
+    end
+
+    def stop?
+      @done || @nx_wake > NXThreads.now
+    end
+
+    # From the game's main code: frames go by (Graphics.update runs the
+    # threads) until this one ends; from another thread: it gives the hand.
+    def join(limit = nil)
+      deadline = limit && NXThreads.now + limit
+      until @done
+        return nil if deadline && NXThreads.now >= deadline
+        if (t = NXThreads.current)
+          NXThreads.yield_from(t, 0.0)
+        else
+          Graphics.update
+        end
+      end
+      raise @error if @error
+      self
+    end
+
+    def value
+      join
+      @value
+    end
+
+    def kill
+      return self if @done
+      raise Kill if NXThreads.current.equal?(self)
+      if @fiber.alive?
+        begin
+          NXThreads.with_current(self) { @fiber.raise(Kill) }
+        rescue Kill, FiberError
+        end
+      end
+      @done = true
+      self
+    end
+    alias exit kill
+    alias terminate kill
+
+    def wakeup
+      @nx_wake = 0.0
+      self
+    end
+    alias run wakeup
+
+    def [](k)
+      @locals[k.to_sym]
+    end
+
+    def []=(k, v)
+      @locals[k.to_sym] = v
+    end
+
+    def key?(k)
+      @locals.key?(k.to_sym)
+    end
+
+    def keys
+      @locals.keys
+    end
+
+    def thread_variable_get(k)
+      @vars[k.to_sym]
+    end
+
+    def thread_variable_set(k, v)
+      @vars[k.to_sym] = v
+    end
+
+    def backtrace(*)
+      nil
+    end
+
+    def inspect
+      "#<Thread(NX2 fiber):#{object_id} #{status || 'dead'}>"
+    end
+    alias to_s inspect
+  end
+end
+
+class << Thread
+  alias_method :nx_compat_new, :new
+  alias_method :nx_compat_current, :current
+
+  def new(*args, &blk)
+    raise ThreadError, "must be called with a block" unless blk
+    if NXThreads.native
+      begin
+        return nx_compat_new(*args, &blk)
+      rescue NotImplementedError
+        raise unless defined?(Fiber)
+        NXThreads.native = false
+        NXCompat.log("no native threads: Thread.new runs as fibers")
+      end
+    end
+    NXThreads::EmuThread.new(args, blk)
+  end
+  alias_method :start, :new
+  alias_method :fork, :new
+
+  def current
+    NXThreads.current || nx_compat_current
+  end
+
+  def pass
+    t = NXThreads.current
+    t ? NXThreads.yield_from(t, 0.0) : nil
+  end
+end
+
+module Kernel
+  alias_method :nx_compat_sleep, :sleep
+  private :nx_compat_sleep
+  def sleep(*args)
+    t = NXThreads.current
+    return nx_compat_sleep(*args) unless t
+    start = NXThreads.now
+    secs = args.empty? || args[0].nil? ? Float::INFINITY : args[0].to_f
+    NXThreads.yield_from(t, start + secs)
+    (NXThreads.now - start).round
+  end
+  private :sleep
+end
+
+# Mutex and Queue between emulated threads: waiting gives the hand to the
+# others instead of deadlocking the only real thread.
+class Mutex
+  alias_method :nx_compat_lock, :lock
+  def lock
+    return nx_compat_lock if NXThreads.live.empty?
+    until try_lock
+      if (t = NXThreads.current)
+        NXThreads.yield_from(t, 0.0)
+      else
+        NXThreads.tick
+      end
+    end
+    self
+  end
+
+  def synchronize
+    lock
+    begin
+      yield
+    ensure
+      unlock if owned?
+    end
+  end
+end
+
+class Thread::Queue
+  alias_method :nx_compat_pop, :pop
+  def pop(non_block = false, timeout: nil)
+    return nx_compat_pop(non_block, timeout: timeout) if non_block || !empty? || NXThreads.live.empty?
+    deadline = timeout && NXThreads.now + timeout
+    while empty?
+      return nil if deadline && NXThreads.now >= deadline
+      if (t = NXThreads.current)
+        NXThreads.yield_from(t, 0.0)
+      else
+        Graphics.update
+      end
+    end
+    nx_compat_pop(false)
+  end
+  alias_method :shift, :pop
+  alias_method :deq, :pop
 end
 
 NXCompat.log("loaded")

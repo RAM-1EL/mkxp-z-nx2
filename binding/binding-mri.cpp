@@ -234,6 +234,12 @@ static VALUE nx2Game(VALUE)
     return rb_str_new_cstr(nx2_game());
 }
 
+/* 1 (XP), 2 (VX) or 3 (VX Ace), for the preloads' fixes */
+static VALUE nx2RgssVersion(VALUE)
+{
+    return INT2FIX(rgssVer);
+}
+
 /* Presses a key (SDL name: "F8", "Escape"...) for 150 ms, long enough for
  * a few Input.update. */
 static VALUE nx2PressKey(VALUE, VALUE name)
@@ -301,6 +307,7 @@ static void mriBindingInit() {
         rb_define_module_function(nx2, "bind", RUBY_METHOD_FUNC(nx2Bind), 2);
         rb_define_module_function(nx2, "bindings", RUBY_METHOD_FUNC(nx2Bindings), 0);
         rb_define_module_function(nx2, "game", RUBY_METHOD_FUNC(nx2Game), 0);
+        rb_define_module_function(nx2, "rgss_version", RUBY_METHOD_FUNC(nx2RgssVersion), 0);
     }
 #endif
     
