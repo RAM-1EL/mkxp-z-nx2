@@ -682,6 +682,12 @@ int main(int argc, char *argv[]) {
     ALCdevice *alcDev = alcOpenDevice(0);
 #ifdef __SWITCH__
     nx2_audio_threads(nxThreadsBefore);
+    if (alcDev) {
+      ALCint freq = 0, refresh = 0;
+      alcGetIntegerv(alcDev, ALC_FREQUENCY, 1, &freq);
+      alcGetIntegerv(alcDev, ALC_REFRESH, 1, &refresh);
+      Debug() << "[nx] audio device:" << freq << "Hz, refresh" << refresh << "Hz";
+    }
     if (!alcDev)
       Debug() << "alcOpenDevice failed, alc error" << alcGetError(nullptr) << "SDL:" << SDL_GetError();
 #endif

@@ -1,0 +1,21 @@
+--- a/src/physfs_archiver_zip.c	2026-12-06 18:38:31.718096709 +0100
++++ b/src/physfs_archiver_zip.c	2026-12-06 18:38:31.719584951 +0100
+@@ -1736,6 +1736,18 @@
+     if (entry == NULL)
+         return 0;
+ 
++#ifdef __SWITCH__
++    /* mkxp-z NX: a plain file's type and size come from the central
++     *  directory; resolving it reads its local header from the archive,
++     *  one SD card read per file (mkxp-z's path cache stats every file:
++     *  ~10 s for 30,000). Opening the file still resolves it. */
++    else if (entry->resolved == ZIP_UNRESOLVED_FILE)
++    {
++        stat->filesize = (PHYSFS_sint64) entry->uncompressed_size;
++        stat->filetype = PHYSFS_FILETYPE_REGULAR;
++    } /* else if */
++#endif
++
+     else if (!zip_resolve(info->io, info, entry))
+         return 0;
+ 

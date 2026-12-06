@@ -1,0 +1,26 @@
+--- a/alc/backends/sdl2.cpp	2026-12-06 18:39:39.955517736 +0100
++++ b/alc/backends/sdl2.cpp	2026-12-06 18:39:56.809594772 +0100
+@@ -92,6 +92,11 @@
+     want.channels = static_cast<Uint8>(std::min<uint>(mDevice->channelsFromFmt(),
+         std::numeric_limits<Uint8>::max()));
+     want.samples = static_cast<Uint16>(std::min(mDevice->mUpdateSize, 8192u));
++#ifdef __SWITCH__
++    /* mkxp-z NX: SDL's Switch driver queues two buffers of this size; with
++     *  OpenAL's 20 ms periods any late mix was heard as crackling. */
++    want.samples = static_cast<Uint16>(std::max<uint>(want.samples, 2048u));
++#endif
+     want.callback = [](void *ptr, Uint8 *stream, int len) noexcept
+     { return static_cast<Sdl2Backend*>(ptr)->audioCallback(stream, len); };
+     want.userdata = this;
+@@ -156,6 +161,11 @@
+     want.channels = static_cast<Uint8>(std::min<uint>(mDevice->channelsFromFmt(),
+         std::numeric_limits<Uint8>::max()));
+     want.samples = static_cast<Uint16>(std::min(mDevice->mUpdateSize, 8192u));
++#ifdef __SWITCH__
++    /* mkxp-z NX: SDL's Switch driver queues two buffers of this size; with
++     *  OpenAL's 20 ms periods any late mix was heard as crackling. */
++    want.samples = static_cast<Uint16>(std::max<uint>(want.samples, 2048u));
++#endif
+     want.callback = [](void *ptr, Uint8 *stream, int len) noexcept
+     { return static_cast<Sdl2Backend*>(ptr)->audioCallback(stream, len); };
+     want.userdata = this;

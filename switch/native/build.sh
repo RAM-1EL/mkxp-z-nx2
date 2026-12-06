@@ -13,6 +13,27 @@ OUT="$REPO/build-switch2-native"
 
 lib() {
 	cd "$REPO"
+	# Our PhysFS patches (switch/patches/physfs-*.patch), as switch/build.sh
+	# applies them for the libretro build.
+	if [ -d subprojects/physfs/src ]; then
+		for p in "$REPO"/switch/patches/physfs-*.patch; do
+			if (cd subprojects/physfs && git apply --reverse --check "$p" 2>/dev/null); then
+				continue
+			fi
+			(cd subprojects/physfs && git apply "$p")
+			echo "applied $(basename "$p")"
+		done
+	fi
+	if [ -d subprojects/openal-soft/alc ]; then
+		for p in "$REPO"/switch/patches/openal-*.patch; do
+			[ -e "$p" ] || continue
+			if (cd subprojects/openal-soft && git apply --reverse --check "$p" 2>/dev/null); then
+				continue
+			fi
+			(cd subprojects/openal-soft && git apply "$p")
+			echo "applied $(basename "$p")"
+		done
+	fi
 	if [ ! -f "$OUT/build.ninja" ] || [ "${1:-}" = reconf ]; then
 		meson setup --wipe "$OUT" --cross-file "$HERE/meson-switch2-native.txt" \
 			--buildtype=release -Doptimization=3 -Ddefault_library=static \

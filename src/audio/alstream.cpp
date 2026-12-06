@@ -512,8 +512,14 @@ void ALStream::render() {
 
 #ifndef MKXPZ_RETRO
 /* thread func */
+#ifdef __SWITCH__
+extern "C" void nx2_audio_thread_self(void);
+#endif
 void ALStream::streamData()
 {
+#ifdef __SWITCH__
+	nx2_audio_thread_self();
+#endif
 	if (threadTermReq)
 		return;
 

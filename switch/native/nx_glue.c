@@ -155,3 +155,16 @@ void nx2_audio_threads(unsigned since)
     if (since == nx_created_n)
         fprintf(stderr, "[nx] audio: no thread created by alcOpenDevice\n");
 }
+
+/* Start of each music stream thread (alstream.cpp): the audio core and the
+ * audio thread's priority, so the music is always decoded in time. */
+void nx2_audio_thread_self(void)
+{
+    static int logs;
+    Result rc1 = nx_audio_core >= 0 ? svcSetThreadCoreMask(CUR_THREAD_HANDLE, nx_audio_core, 1u << nx_audio_core) : 0;
+    Result rc2 = svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2B);
+    if (logs < 8) {
+        logs++;
+        fprintf(stderr, "[nx] stream thread: core %d rc 0x%x, priority rc 0x%x\n", nx_audio_core, rc1, rc2);
+    }
+}
