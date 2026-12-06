@@ -123,6 +123,10 @@ public:
 		A = 11, B = 12, C = 13,
 		X = 14, Y = 15, Z = 16,
 		L = 17, R = 18,
+#ifdef __SWITCH__
+		/* Extra buttons from forked mkxp-z builds (Pokemon Reborn: run, turbo, mute) */
+		D = 19, E = 20, F = 24,
+#endif
 
 		Shift = 21, Ctrl = 22, Alt = 23,
 

@@ -226,6 +226,9 @@ static bool verifyDesc(const BindingDesc &desc)
 	    Input::A, Input::B, Input::C,
 	    Input::X, Input::Y, Input::Z,
 	    Input::L, Input::R,
+#ifdef __SWITCH__
+	    Input::D, Input::E, Input::F,
+#endif
 	    Input::Shift, Input::Ctrl, Input::Alt,
 	    Input::F5, Input::F6, Input::F7, Input::F8, Input::F9
 	};

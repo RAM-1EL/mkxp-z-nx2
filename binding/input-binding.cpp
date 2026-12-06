@@ -552,6 +552,11 @@ struct {
     {"Y", Input::Y},
     {"L", Input::L},
     {"R", Input::R},
+#ifdef __SWITCH__
+    {"D", Input::D},
+    {"E", Input::E},
+    {"F", Input::F},
+#endif
     {"SHIFT", Input::Shift},
     {"CTRL", Input::Ctrl},
     {"ALT", Input::Alt},

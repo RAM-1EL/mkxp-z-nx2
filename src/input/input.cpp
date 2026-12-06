@@ -39,7 +39,11 @@
 #include <string.h>
 #include <assert.h>
 
+#ifdef __SWITCH__
+#define BUTTON_CODE_COUNT 29
+#else
 #define BUTTON_CODE_COUNT 26
+#endif
 
 #define m(vk,sc) { vk, SDL_SCANCODE_##sc }
 std::unordered_map<int, int> vKeyToScancode{
@@ -631,9 +635,17 @@ static const int mapToIndex[] =
     1, 0, 2, 0, 3, 0, 4, 0,
     0,
     5, 6, 7, 8, 9, 10, 11, 12,
+#ifdef __SWITCH__
+    26, 27,
+#else
     0, 0,
+#endif
     13, 14, 15,
+#ifdef __SWITCH__
+    28,
+#else
     0,
+#endif
     16, 17, 18, 19, 20,
     0, 0, 0, 0, 0, 0, 0, 0,
     21, 22, 23, 24, 25
