@@ -221,7 +221,9 @@ void Config::read(int argc, char *argv[], int forceRgssVersion) {
 #else
         {"subImageFix", false},
 #endif // MKXPZ_RETRO
-#ifdef __WIN32
+#if defined(__WIN32) || defined(__SWITCH__)
+        /* Switch: zink's glBlitFramebuffer showed the scaled, flipped game
+         * frame cut and shifted; the quad path draws it with a shader. */
         {"enableBlitting", false},
 #else
         {"enableBlitting", true},
