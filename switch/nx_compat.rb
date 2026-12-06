@@ -1138,6 +1138,18 @@ if defined?(::Audio) && !::Audio.respond_to?(:se_play_position) && ::Audio.respo
   end
 end
 
+# Reborn's build also has TilemapUtils.updateAutoTiles (one shared autotile
+# animation step per frame, called from Scene_Map). Upstream's Tilemap
+# animates its own autotiles in Tilemap#update, which Reborn still calls, so
+# the step is a no-op here, as on JoiPlay.
+unless defined?(::TilemapUtils)
+  module ::TilemapUtils
+    def self.updateAutoTiles; end
+    def self.method_missing(*) = nil
+    def self.respond_to_missing?(*) = true
+  end
+end
+
 # DLLs some games load through Win32API that have no Switch equivalent.
 # Pokemon Uranium (Nuri Yuri's scripts) raises LoadError unless "RGSS
 # Linker.dll" initialises, then loads "RGSS FmodEx.dll" through it and plays
