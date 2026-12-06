@@ -1,0 +1,67 @@
+# mkxp-z NX2 : compatibilité et bugs
+
+Suivi de la campagne de tests sur console. Une ligne par jeu, un identifiant par bug.
+
+## Outils
+
+- **Avant le test :** `ruby switch/tools/nx2-gameinfo.rb <dossier | jeu.mkxpz>`.
+  - Donne RGSS, version d'Essentials, Ruby attendu.
+  - Liste les risques : Win32API, souris, vidéos, MIDI, threads, réseau, polices.
+- **Pendant le test :** `trace = on` dans `sdmc:/mkxp/config.ini`, pour la première session d'un jeu.
+  - La trace ajoute toutes les 10 s une ligne `perf` (FPS par rapport à la cible du jeu, pire image, GC, mémoire).
+  - Elle note aussi les lectures lentes : `File.open` à partir de 50 ms, `load_data`, `Marshal.load` et `Audio` à partir de 20 ms.
+- **Après le test :** copier `sdmc:/mkxp/logs/mkxp.log` et `mkxp-err.log` sur le Bureau, puis lancer
+  `python3 switch/tools/nx2-logscan.py`.
+  - `--prev` lit la session d'avant, `--all` montre tout.
+  - Le rapport donne : fin de session (crash ou non), boîtes de message, exceptions Ruby, Win32API, fichiers
+    introuvables, polices manquantes, pauses de 200 ms ou plus, lectures lentes, FPS, mémoire, messages du moteur.
+
+## Classement
+
+- **Catégorie :**
+  - port : bug de notre code ;
+  - upstream : bug de mkxp-z ;
+  - jeu : bug ou choix du jeu, aussi présent sur PC ;
+  - Windows : fonction Windows impossible sur Switch.
+- **Priorité :**
+  - P1 : crash ou blocage ;
+  - P2 : sauvegarde ;
+  - P3 : graphismes ou son ;
+  - P4 : confort.
+
+## Jeux
+
+| Jeu | Version | Essentials | RGSS | Statut | Testé (build) | Notes |
+|---|---|---|---|---|---|---|
+| Xenoverse | (copie de l'utilisateur) | ancien, structure ≤ v18 (commentaires : v13, v16.2) | 1 (XP) | **Jouable** : partie complète, endgame, combats, neige ; 40 fps (60 en combat et dans les menus, voulu par le jeu) | c876000 | B1 corrigé. Intro .avi sautée par le jeu lui-même sous mkxp-z (B5). |
+
+Statuts possibles : Jouable, Jouable avec défauts, Bloquant, Ne démarre pas.
+
+## Bugs
+
+| ID | Jeu | Symptôme | Cause | Catégorie | Priorité | Statut |
+|---|---|---|---|---|---|---|
+| B1 | Xenoverse | Freeze de 3,5 s entre l'écran titre et le menu Continuer | `readItemList` revient en arrière dans `items.dat`, compressé dans l'archive : PhysFS décompresse de nouveau depuis le début | port | P4 | Corrigé c876000 (validé console) |
+| B2 | Xenoverse | `RuntimeError: Type 0 not supported` (043_SpriteWindow.rb:369), invisible pour le joueur | Lecture de la langue dans le registre Windows ; le stub Win32API répond 0, le jeu rattrape l'erreur | Windows | — | Sans effet |
+| B3 | Xenoverse | `Primary font not found: Roboto Mono Regular`, `Fallback font not found: Lucida Console` | Police de la console de debug du moteur, absente | upstream | P4 | À vérifier : visible quelque part ? |
+| B4 | Xenoverse | `Invalid variable in configuration: smoothScaling` | Le mkxp.json du jeu (pour un ancien mkxp-z) utilise une option renommée depuis | jeu | — | Sans effet (NX2 a sa propre option `scaling`) |
+| B5 | Xenoverse | Cinématique d'intro absente | `pbCallTitle` saute la vidéo quand `$MKXP` est défini ; de toute façon .avi, alors que mkxp-z ne lit que .ogv | jeu | P4 | Reporté (demanderait une conversion et un mod par jeu) |
+
+## Checklist par jeu
+
+À recopier pour chaque session.
+
+```
+JEU : ____________   build : ______   trace : on/off   date : ______
+DÉMARRAGE   [ ] apparaît dans le picker   [ ] titre + musique   [ ] intro/vidéo   [ ] plein écran, image nette
+NOUVELLE    [ ] saisie du nom   [ ] starter   [ ] 1er combat   [ ] textes lisibles (polices, débordements)
+SAUVEGARDE  [ ] sauver   [ ] quitter (+)   [ ] relancer et charger   [ ] F12 (menu MOINS) puis charger
+MENUS       [ ] équipe   [ ] sac   [ ] Pokédex   [ ] PC   [ ] options   [ ] carte
+COMBAT      [ ] attaques/animations   [ ] météo   [ ] capture   [ ] évolution   [ ] changement de forme
+MONDE       [ ] intérieur/extérieur   [ ] transitions   [ ] surf/vélo   [ ] météo   [ ] événements scriptés
+SON         [ ] BGM   [ ] effets   [ ] fanfares (ME)   [ ] fondus   [ ] MIDI   [ ] crépitements ?
+CONTRÔLES   [ ] boutons par défaut   [ ] menu MOINS (touche, assignation)   [ ] fonctions clavier/souris
+PERFS       [ ] FPS carte ___   combat ___   menus ___   [ ] freezes > 0,5 s (où ?)   [ ] session > 1 h
+ROBUSTESSE  [ ] HOME puis retour   [ ] veille puis reprise   [ ] quitter/relancer
+NOTES (heure + endroit + photo) :
+```

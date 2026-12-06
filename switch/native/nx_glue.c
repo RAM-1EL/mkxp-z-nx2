@@ -40,3 +40,16 @@ void nx_cpu_boost(int on)
 	Result rc = appletSetCpuBoostMode(on ? ApmCpuBoostMode_FastLoad : ApmCpuBoostMode_Normal);
 	fprintf(stderr, "[nx] cpu boost %s: rc 0x%x\n", on ? "on" : "off", rc);
 }
+
+/* Memory the process uses and may use, for nx_trace.rb's perf lines (leaks
+ * over a long session). Read-only queries. */
+int nx2_mem_info(unsigned long long *used, unsigned long long *total)
+{
+	u64 u = 0, t = 0;
+	if (R_FAILED(svcGetInfo(&u, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0)) ||
+	    R_FAILED(svcGetInfo(&t, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0)))
+		return -1;
+	*used = u;
+	*total = t;
+	return 0;
+}

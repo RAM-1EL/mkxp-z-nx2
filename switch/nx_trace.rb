@@ -26,6 +26,20 @@ module NXTrace
     "file info failed: #{e.class}"
   end
 
+  def self.now
+    Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  rescue Exception
+    nil
+  end
+
+  # "  took N ms" after a call that lasted at least min_ms.
+  def self.took(what, t, min_ms)
+    return unless t && (n = now)
+    ms = ((n - t) * 1000).round(1)
+    log("  #{what} took #{ms} ms") if ms >= min_ms
+  rescue Exception
+  end
+
   def self.log(s)
     $stdout.puts("[trace] f#{Graphics.frame_count rescue '?'} #{s}")
     $stdout.flush
@@ -47,7 +61,10 @@ module NXTrace
       sc.send(:alias_method, orig, m)
       sc.send(:define_method, m) do |*a, &b|
         NXTrace.log("#{label}.#{m}(#{NXTrace.args(a)})")
-        send(orig, *a, &b)
+        t = NXTrace.now
+        r = send(orig, *a, &b)
+        NXTrace.took("#{label}.#{m}", t, 20)
+        r
       end
     end
   rescue Exception => e
@@ -139,6 +156,7 @@ module Graphics
       end
       r = nx_trace_update(*a)
       @nx_trace_last = (Process.clock_gettime(Process::CLOCK_MONOTONIC) rescue nil)
+      NXTrace.perf_frame(now, @nx_trace_last)
       r
     end
   end
@@ -336,4 +354,86 @@ begin
   NXTrace.log("game fonts: #{fonts.empty? ? 'none' : fonts.join(', ')}; default #{Font.default_name.inspect rescue '?'} size #{Font.default_size rescue '?'}")
 rescue Exception => e
   NXTrace.log("font list failed: #{e.class}")
+end
+
+# Every 10 s: frames per second against the game's frame rate, the longest
+# frame, GCs, live Ruby objects and process memory (NX2.memory), for
+# switch/tools/nx2-logscan.py (FPS drops, leaks over a long session).
+module NXTrace
+  PERF_WINDOW = 10.0
+  @perf_t0 = nil
+
+  def self.perf_frame(before, after)
+    return unless before && after
+    if @perf_t0.nil?
+      @perf_t0 = after
+      @perf_n = 0
+      @perf_worst = 0.0
+      @perf_gc = GC.count
+      return
+    end
+    @perf_n += 1
+    d = after - (@perf_prev || before)
+    @perf_worst = d if d > @perf_worst
+    @perf_prev = after
+    span = after - @perf_t0
+    return if span < PERF_WINDOW
+    mem = (NX2.memory rescue nil)
+    mb = mem ? format(" mem %.1f/%.1f MB", mem[0] / 1048576.0, mem[1] / 1048576.0) : ""
+    gc = GC.count
+    log(format("perf: fps %.1f target %s worst %d ms gc +%d heap %d%s",
+               @perf_n / span, (Graphics.frame_rate rescue "?"), (@perf_worst * 1000).round,
+               gc - @perf_gc, (GC.stat(:heap_live_slots) rescue 0), mb))
+    @perf_t0 = after
+    @perf_n = 0
+    @perf_worst = 0.0
+    @perf_gc = gc
+  rescue Exception => e
+    log("perf failed: #{e.class}")
+    @perf_t0 = nil
+  end
+end
+
+# Slow reads: a File.open block, load_data or Marshal.load lasting 50/20/20 ms
+# or more (Xenoverse's items.dat block took 3.5 s before nx_gamefs.c served
+# seeks back from memory).
+class << File
+  unless method_defined?(:nx_trace_open)
+    alias_method :nx_trace_open, :open
+    def open(*a, &b)
+      return nx_trace_open(*a, &b) unless b
+      t = NXTrace.now
+      r = nx_trace_open(*a, &b)
+      NXTrace.took("File.open(#{NXTrace.args(a[0, 2])}) block", t, 50)
+      r
+    end
+    ruby2_keywords(:open) if respond_to?(:ruby2_keywords, true)
+  end
+end
+module Kernel
+  if private_method_defined?(:load_data) || method_defined?(:load_data)
+    alias_method :nx_trace_load_data, :load_data
+    def load_data(*a)
+      t = NXTrace.now
+      r = nx_trace_load_data(*a)
+      NXTrace.took("load_data(#{NXTrace.args(a)})", t, 20)
+      r
+    end
+    private :load_data
+  end
+end
+module Marshal
+  class << self
+    unless method_defined?(:nx_trace_load)
+      alias_method :nx_trace_load, :load
+      def load(src, *a, &b)
+        t = NXTrace.now
+        r = nx_trace_load(src, *a, &b)
+        what = src.respond_to?(:path) ? (src.path rescue "IO") : "#{src.class} #{src.respond_to?(:bytesize) ? src.bytesize : '?'} bytes"
+        NXTrace.took("Marshal.load(#{what})", t, 20)
+        r
+      end
+      ruby2_keywords(:load) if respond_to?(:ruby2_keywords, true)
+    end
+  end
 end

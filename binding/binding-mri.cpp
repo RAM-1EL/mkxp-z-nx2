@@ -240,6 +240,16 @@ static VALUE nx2RgssVersion(VALUE)
     return INT2FIX(rgssVer);
 }
 
+/* [used, total] bytes of process memory, or nil (nx_trace.rb perf lines). */
+extern "C" int nx2_mem_info(unsigned long long *used, unsigned long long *total);
+static VALUE nx2Memory(VALUE)
+{
+    unsigned long long used, total;
+    if (nx2_mem_info(&used, &total) != 0)
+        return Qnil;
+    return rb_ary_new_from_args(2, ULL2NUM(used), ULL2NUM(total));
+}
+
 /* Presses a key (SDL name: "F8", "Escape"...) for 150 ms, long enough for
  * a few Input.update. */
 static VALUE nx2PressKey(VALUE, VALUE name)
@@ -308,6 +318,7 @@ static void mriBindingInit() {
         rb_define_module_function(nx2, "bindings", RUBY_METHOD_FUNC(nx2Bindings), 0);
         rb_define_module_function(nx2, "game", RUBY_METHOD_FUNC(nx2Game), 0);
         rb_define_module_function(nx2, "rgss_version", RUBY_METHOD_FUNC(nx2RgssVersion), 0);
+        rb_define_module_function(nx2, "memory", RUBY_METHOD_FUNC(nx2Memory), 0);
     }
 #endif
     
