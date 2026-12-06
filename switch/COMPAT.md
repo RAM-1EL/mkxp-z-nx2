@@ -34,7 +34,7 @@ Suivi de la campagne de tests sur console. Une ligne par jeu, un identifiant par
 | Jeu | Version | Essentials | RGSS | Statut | Testé (build) | Notes |
 |---|---|---|---|---|---|---|
 | Xenoverse | (copie de l'utilisateur) | ancien, structure ≤ v18 (commentaires : v13, v16.2) | 1 (XP) | **Jouable** : partie complète, endgame, combats, neige ; 40 fps (60 en combat et dans les menus, voulu par le jeu) | c876000 | B1 corrigé. Intro .avi sautée par le jeu lui-même sous mkxp-z (B5). |
-| Infinite Fusion | (copie de l'utilisateur, zip 6 Go) | v19.1 (Ruby 3, livré avec mkxp-z sur PC) | 1 (XP, RGSS104E) | Pas encore testé | — | 2,2 Go de jeu ; le zip d'origine contient en plus .git et un updater, retirés dans Z:\InfiniteFusion.mkxpz (non compressé, 2,4 Go). HTTPLite (sprites, Secret Bases, Mystery Gift) : NX2 n'a pas de HTTP, mais chaque appel du jeu a un `rescue`, donc jeu hors ligne attendu, souris (éditeurs de debug seulement), 29 000 fichiers. |
+| Infinite Fusion | (copie de l'utilisateur, zip 6 Go) | v19.1 (Ruby 3, livré avec mkxp-z sur PC) | 1 (XP, RGSS104E) | **Bloquant** au 1er test (crash après le titre, B6) ; corrections dans 232fc44, à retester | 6220edd | 2,2 Go de jeu ; le zip d'origine contient en plus .git et un updater, retirés dans Z:\InfiniteFusion.mkxpz (non compressé, 2,4 Go). HTTPLite (sprites, Secret Bases, Mystery Gift) : NX2 n'a pas de HTTP, mais chaque appel du jeu a un `rescue`, donc jeu hors ligne attendu, souris (éditeurs de debug seulement), 29 000 fichiers. |
 
 Statuts possibles : Jouable, Jouable avec défauts, Bloquant, Ne démarre pas.
 
@@ -47,6 +47,11 @@ Statuts possibles : Jouable, Jouable avec défauts, Bloquant, Ne démarre pas.
 | B3 | Xenoverse | `Primary font not found: Roboto Mono Regular`, `Fallback font not found: Lucida Console` | Police de la console de debug du moteur, absente | upstream | P4 | À vérifier : visible quelque part ? |
 | B4 | Xenoverse | `Invalid variable in configuration: smoothScaling` | Le mkxp.json du jeu (pour un ancien mkxp-z) utilise une option renommée depuis | jeu | — | Sans effet (NX2 a sa propre option `scaling`) |
 | B5 | Xenoverse | Cinématique d'intro absente | `pbCallTitle` saute la vidéo quand `$MKXP` est défini ; de toute façon .avi, alors que mkxp-z ne lit que .ogv | jeu | P4 | Reporté (demanderait une conversion et un mod par jeu) |
+| B6 | Infinite Fusion | Crash juste après l'écran titre (`NoMethodError: undefined method 'get' for module HTTPLite`, HttpCalls.rb:38) | Le build NX2 n'a pas de HTTP : `HTTPLite.get` n'existait pas, alors que mkxp-z sur PC hors ligne lève `MKXPError`, que le jeu rattrape | port | P1 | Corrigé 232fc44 (get/post/post_body lèvent MKXPError), à valider |
+| B7 | Infinite Fusion | Texte coupé à mi-hauteur (menu de langue, etc.) | Polices Power Green / Fusion Poke Pixel avec descender `hhea` positif : FreeType garde le signe, `TTF_FontHeight` vaut la moitié de la hauteur réelle | port (polices du jeu malformées) | P3 | Corrigé 232fc44 (signe inversé au chargement), à valider |
+| B8 | Infinite Fusion | Écrans de chargement longs : 6,4 s au démarrage, 5,5 s avant le titre | Marshal.load de gros fichiers (messages.dat 6,8 Mo, PkmnAnimations 12,8 Mo) et surtout 42 GC en 10 s avec 1,4 million d'objets vivants | port (réglage) | P4 | GC Ruby réglé dans 232fc44 (tas initial plus grand, limites malloc 64 Mo, facteur old objects 4), à mesurer |
+| B9 | tous | Ligne `perf` : mémoire 9116/9120 Mo dès le début | Le système compte tout le tas réservé par newlib au démarrage | port (outil) | — | Corrigé 232fc44 (mallinfo : octets alloués) |
+| B10 | Infinite Fusion | `TypeError: incompatible marshal file format` au démarrage | Le jeu essaie Marshal.load sur des données zlib, puis rattrape l'erreur | jeu | — | Sans effet |
 
 ## Checklist par jeu
 
