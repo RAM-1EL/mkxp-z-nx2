@@ -34,7 +34,7 @@ Suivi de la campagne de tests sur console. Une ligne par jeu, un identifiant par
 | Jeu | Version | Essentials | RGSS | Statut | Testé (build) | Notes |
 |---|---|---|---|---|---|---|
 | Xenoverse | (copie de l'utilisateur) | ancien, structure ≤ v18 (commentaires : v13, v16.2) | 1 (XP) | **Jouable** : partie complète, endgame, combats, neige ; 40 fps (60 en combat et dans les menus, voulu par le jeu) | c876000 | B1 corrigé. Intro .avi sautée par le jeu lui-même sous mkxp-z (B5). |
-| Infinite Fusion | (copie de l'utilisateur, zip 6 Go) | v19.1 (Ruby 3, livré avec mkxp-z sur PC) | 1 (XP, RGSS104E) | Pas encore testé | — | 8 Go de jeu + 3,6 Go de .git et 91 Mo d'updater à ne pas copier. HTTPLite (sprites, Secret Bases, Mystery Gift) : NX2 n'a pas de HTTP, mais chaque appel du jeu a un `rescue`, donc jeu hors ligne attendu, souris (éditeurs de debug seulement), 29 000 fichiers. |
+| Infinite Fusion | (copie de l'utilisateur, zip 6 Go) | v19.1 (Ruby 3, livré avec mkxp-z sur PC) | 1 (XP, RGSS104E) | Pas encore testé | — | 2,2 Go de jeu ; le zip d'origine contient en plus .git et un updater, retirés dans Z:\InfiniteFusion.mkxpz (non compressé, 2,4 Go). HTTPLite (sprites, Secret Bases, Mystery Gift) : NX2 n'a pas de HTTP, mais chaque appel du jeu a un `rescue`, donc jeu hors ligne attendu, souris (éditeurs de debug seulement), 29 000 fichiers. |
 
 Statuts possibles : Jouable, Jouable avec défauts, Bloquant, Ne démarre pas.
 
