@@ -899,11 +899,60 @@ class NXFakeWin32
   alias_method :Call, :call
 end
 
+# XInput, for games that read the gamepad through xinput1_3.dll (Pokemon
+# Uranium replaces RPG Maker's Input module with its own keyboard and
+# XInput code, so mkxp-z's Input and the Switch buttons went unread).
+# XInputGetState is answered from the Switch controller as mkxp-z sees it,
+# laid out as an Xbox pad: Switch A/B/X/Y on XInput A/B/X/Y (as mkxp-z's
+# own bindings: confirm stays on A), L/R as the shoulders, ZL/ZR as the
+# triggers, + / - as Start / Back. mkxp-z's native Input.update, which
+# such games no longer call, runs once per frame from here.
+module NXPad
+  UPDATE = ::Input.method(:update)
+  # SDL controller button index => XInput wButtons bit
+  BITS = { 0 => 0x1000, 1 => 0x2000, 2 => 0x4000, 3 => 0x8000, 4 => 0x0020,
+           6 => 0x0010, 7 => 0x0040, 8 => 0x0080, 9 => 0x0100, 10 => 0x0200,
+           11 => 0x0001, 12 => 0x0002, 13 => 0x0004, 14 => 0x0008 }
+  @frame = nil
+  @packet = 0
+
+  def self.axis(v)
+    [[(v * 32767).round, 32767].min, -32768].max
+  end
+
+  def self.get_state(pad, buf)
+    return 1167 unless pad.to_i == 0 # ERROR_DEVICE_NOT_CONNECTED
+    f = (Graphics.frame_count rescue nil)
+    if f != @frame
+      @frame = f
+      UPDATE.call
+    end
+    c = ::Input::Controller
+    return 1167 unless c.connected?
+    states = c.raw_button_states
+    buttons = 0
+    BITS.each { |i, bit| buttons |= bit if states[i] }
+    ax = c.raw_axes
+    lx, ly, rx, ry, lt, rt = ax.map { |v| v.to_f } + [0.0] * [6 - ax.size, 0].max
+    @packet += 1
+    data = [@packet, buttons, (lt.clamp(0, 1) * 255).round, (rt.clamp(0, 1) * 255).round,
+            axis(lx), axis(-ly), axis(rx), axis(-ry)].pack("LSCCssss")
+    buf[0, data.bytesize] = data if buf.is_a?(String) && buf.bytesize >= data.bytesize
+    0
+  rescue StandardError
+    1167
+  end
+end
+
 module NXWin32
   FAKE = {
     "rgss linker:rgsslinker_initialize" => ->(*) { 1 },
     "rgss fmodex:init_fmodex" => ->(*) { NXFmod.install; 0 },
   }
+  %w[xinput1_3 xinput1_4 xinput9_1_0].each do |dll|
+    FAKE["#{dll}:xinputgetstate"] = ->(pad = 0, buf = nil, *) { NXPad.get_state(pad, buf) }
+    FAKE["#{dll}:xinputsetstate"] = ->(*) { 0 }
+  end
 
   def new(dll, func, *rest, &blk)
     key = "#{File.basename(dll.to_s).sub(/\.dll\z/i, "")}:#{func}".downcase
