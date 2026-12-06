@@ -483,7 +483,20 @@ void ALStream::render() {
 		if (sourceExhausted)
 			continue;
 
+#ifdef __SWITCH__
+		Uint64 nxT0 = SDL_GetPerformanceCounter();
+#endif
 		ALDataSource::Status status = source->fillBuffer(buf);
+#ifdef __SWITCH__
+		{
+			static int nxSlowLogs;
+			double ms = (SDL_GetPerformanceCounter() - nxT0) * 1000.0 / SDL_GetPerformanceFrequency();
+			if (ms > 50 && nxSlowLogs < 20) {
+				nxSlowLogs++;
+				Debug() << "[nx] music: decoding a buffer took" << (int)ms << "ms";
+			}
+		}
+#endif
 
 		if (status == ALDataSource::Error)
 		{
@@ -496,7 +509,14 @@ void ALStream::render() {
 		/* In case of buffer underrun,
 		 * start playing again */
 		if (AL::Source::getState(alSrc) == AL_STOPPED)
+		{
+#ifdef __SWITCH__
+			static int nxUnderruns;
+			if (nxUnderruns++ < 50)
+				Debug() << "[nx] music: buffer underrun (" << nxUnderruns << "), restarting";
+#endif
 			AL::Source::play(alSrc);
+		}
 
 		/* If this was the last buffer before the data
 		 * source loop wrapped around again, mark it as
@@ -531,11 +551,28 @@ void ALStream::streamData()
 
 	/* Wait for buffers to be consumed, then
 	 * refill and queue them up again */
+#ifdef __SWITCH__
+	Uint64 nxLast = SDL_GetPerformanceCounter();
+	int nxLateLogs = 0;
+#endif
 	do
 	{
 		shState->rtData().syncPoint.passSecondarySync();
 
+#ifdef __SWITCH__
+		/* The stream thread sleeps 10 ms between refills: a much longer
+		 * gap means something held it (lock, file access). */
+		Uint64 nxNow = SDL_GetPerformanceCounter();
+		double gap = (nxNow - nxLast) * 1000.0 / SDL_GetPerformanceFrequency();
+		if (gap > 150 && nxLateLogs < 20) {
+			nxLateLogs++;
+			Debug() << "[nx] music: stream thread late by" << (int)gap << "ms";
+		}
+#endif
 		render();
+#ifdef __SWITCH__
+		nxLast = SDL_GetPerformanceCounter();
+#endif
 
 		if (threadTermReq)
 			break;

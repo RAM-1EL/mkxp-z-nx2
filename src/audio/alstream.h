@@ -33,7 +33,13 @@
 
 struct ALDataSource;
 
+#ifdef __SWITCH__
+/* ~1.1 s of music queued instead of ~0.56 s: the game thread's long
+ * loads (Infinite Fusion's battles) must not starve the stream. */
+#define STREAM_BUFS 6
+#else
 #define STREAM_BUFS 3
+#endif
 
 /* State-machine like audio playback stream.
  * This class is NOT thread safe */
