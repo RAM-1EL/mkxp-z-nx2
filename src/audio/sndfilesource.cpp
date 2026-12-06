@@ -140,6 +140,11 @@ struct SndfileSource : ALDataSource
 			return;
 		}
 
+		/* MP3s are decoded as floats; louder masters go past 1.0, and
+		 * without clipping libsndfile's float to 16-bit conversion wraps
+		 * those samples around (crackling, Infinite Fusion's MP3 music). */
+		handle.command(SFC_SET_CLIPPING, NULL, SF_TRUE);
+
 		/* Extract bitstream info */
 		info.channels = handle.channels();
 		info.rate = handle.samplerate();

@@ -256,7 +256,7 @@ module Warning
   end
 end
 
-# Freezes without the trace: the first frame and every gap of a second or
+# Freezes without the trace: the first frame and every gap of 200 ms or
 # more between two frames, in seconds of the same clock as the "[nx]" lines
 # of mkxp-err.log (t=...). One clock read per frame.
 module NXFreeze
@@ -274,11 +274,12 @@ module NXFreeze
     return unless t
     if @last.nil?
       NXCompat.log(format("first frame at t=%.3f", t))
-    elsif t - @last >= 1.0 && @n < 200
+    elsif t - @last >= 0.2 && @n < 300
       @n += 1
-      where = ((::Thread.current.backtrace || [])[3, 2] || []).join(" < ")[0, 200]
-      NXCompat.log(format("freeze %.1f s before t=%.3f (frame %d) at %s", t - @last, t,
-                          (Graphics.frame_count rescue -1), where))
+      # The game's own position: the first frames outside the preloads.
+      bt = (::Thread.current.backtrace || []).reject { |l| l.include?("/system/nx2/") || l.include?("win32_wrap") }
+      NXCompat.log(format("freeze %d ms before t=%.3f (frame %d) at %s", ((t - @last) * 1000).round, t,
+                          (Graphics.frame_count rescue -1), bt[0, 3].join(" < ")[0, 300]))
     end
     @last = t
   rescue Exception
