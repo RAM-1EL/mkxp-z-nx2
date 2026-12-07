@@ -142,13 +142,17 @@ ver = all[/module\s+Essentials\b.*?VERSION\s*=\s*["']([\d.]+)/m, 1] ||
 hints = all.scan(/Essentials\s*(?:v|version\s*)(\d+(?:\.\d+)*)/i).flatten.tally.sort_by { |_, n| -n }.first(5)
 essentials = all =~ /PokeBattle_|PokemonMapFactory|pbLoadRxData|GameData::Species|class\s+PokemonGlobalMetadata/
 gen = if all =~ /class\s+Battle\b/ && all =~ /module\s+GameData/ then "v20 ou plus (Battle::, GameData)"
+      elsif all =~ /module\s+GameData/ && ver && ver.to_f < 19 then "v18 (début de GameData, PokeBattle_)"
       elsif all =~ /module\s+GameData/ then "v19 (GameData, encore PokeBattle_)"
       elsif all =~ /PokeBattle_/ then "v18 ou plus ancien (PokeBattle_, PBSpecies)"
       end
 if essentials
   puts "   Pokémon Essentials : #{ver ? "v#{ver}" : 'version non écrite'}#{gen ? " ; structure : #{gen}" : ''}"
   puts "   versions citées dans les commentaires (indice) : #{hints.map { |v, n| "v#{v} x#{n}" }.join(', ')}" unless hints.empty?
-  ruby = if ver.to_f >= 19 || gen.to_s.start_with?("v19", "v20") then "Ruby 3 (écrit pour mkxp-z)"
+  # The version written in the scripts wins over the structure (v18.1
+  # already had GameData but runs on RGSS's Ruby 1.8: Project Revival).
+  ruby3 = ver ? ver.to_f >= 19 : gen.to_s.start_with?("v19", "v20")
+  ruby = if ruby3 then "Ruby 3 (écrit pour mkxp-z)"
          else "Ruby 1.8 (écrit pour RGSS/Windows : nx_compat.rb s'en charge)"
          end
   puts "   Ruby attendu : #{ruby}"
