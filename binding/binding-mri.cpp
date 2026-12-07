@@ -1185,6 +1185,32 @@ static VALUE nxFixScript(VALUE src, VALUE name)
     return RB_TYPE_P(out, T_STRING) ? out : src;
 }
 
+/* A script Ruby 3 refuses to parse (SyntaxError, raised before any of it
+ * runs) gets one more try, rewritten by NXCompat.fix_syntax(name, src,
+ * message) when that returns a string: Ruby 1.8 accepted forms Ruby 3
+ * rejects at parse time (Pokemon Zeta: `break` outside a loop). */
+static VALUE nxFixSyntaxCall(VALUE args)
+{
+    return rb_funcall(rb_ary_entry(args, 0), rb_intern("fix_syntax"), 3,
+                      rb_ary_entry(args, 1), rb_ary_entry(args, 2), rb_ary_entry(args, 3));
+}
+
+static VALUE nxFixSyntax(VALUE src, VALUE name, VALUE err)
+{
+    if (!rb_obj_is_kind_of(err, rb_eSyntaxError) ||
+        !rb_const_defined(rb_cObject, rb_intern("NXCompat")))
+        return Qnil;
+    VALUE mod = rb_const_get(rb_cObject, rb_intern("NXCompat"));
+    if (!rb_respond_to(mod, rb_intern("fix_syntax")))
+        return Qnil;
+    int state = 0;
+    VALUE msg = rb_funcall(err, rb_intern("message"), 0);
+    VALUE out = rb_protect(nxFixSyntaxCall, rb_ary_new3(4, mod, name, src, msg), &state);
+    if (state)
+        return Qnil;
+    return RB_TYPE_P(out, T_STRING) ? out : Qnil;
+}
+
 static void runRMXPScripts(BacktraceData &btData) {
     const Config &conf = shState->rtData().config;
     const std::string &scriptPack = conf.game.scripts;
@@ -1333,6 +1359,17 @@ static void runRMXPScripts(BacktraceData &btData) {
              * are parsed (switch/nx_compat.rb, NXCompat.fix_script). */
             string = nxFixScript(string, rb_ary_entry(script, 1));
             evalString(string, fname, &state);
+            for (int tries = 0; state && tries < 32; ++tries) {
+                VALUE err = rb_errinfo();
+                VALUE fixed = nxFixSyntax(string, rb_ary_entry(script, 1), err);
+                if (NIL_P(fixed)) {
+                    rb_set_errinfo(err);
+                    break;
+                }
+                rb_set_errinfo(Qnil);
+                string = fixed;
+                evalString(string, fname, &state);
+            }
             if (state)
                 break;
         }

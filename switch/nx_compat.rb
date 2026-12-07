@@ -331,7 +331,35 @@ module NXCompat
     ["Graphics", :delta_s] => ->(mod) { fix_delta_s(mod) },
     ["PBDebug", :log] => ->(mod) { fix_debug_log(mod, :log) },
     ["PBDebug", :dump] => ->(mod) { fix_debug_log(mod, :dump) },
+    ["Graphics", :play_movie] => ->(mod) { fix_movie_player(mod) },
   }
+
+  # Video players written for Windows (Zeus Video Player in Pokemon Empyrean:
+  # Graphics.play_movie through MCI) wait in a GetMessage loop for a window
+  # message that never comes here: the game froze at its first video. The
+  # game's play_movie is replaced by mkxp-z's own player when the video
+  # exists as Ogg Theora (.ogv) beside the original; otherwise the video is
+  # skipped (logged). Only for players built on MCI (or RGSS1/2 games, whose
+  # RPG Maker had no play_movie): a VX Ace game extending the real one keeps
+  # it.
+  NATIVE_PLAY_MOVIE = (::Graphics.method(:play_movie) rescue nil)
+
+  def self.fix_movie_player(mod)
+    return unless NATIVE_PLAY_MOVIE
+    mci = mod.const_defined?(:MciSendString, false) || rgss < 3
+    raise "not a Windows (MCI) video player" unless mci
+    mod.define_singleton_method(:play_movie) do |filename, cancellable = true, *_rest|
+      base = filename.to_s.tr("\\", "/").sub(/\.[^.\/]*\z/, "")
+      ogv = %w[.ogv .ogg].map { |e| base + e }.find { |f| File.exist?(f) }
+      if ogv
+        NXCompat.log("movie #{filename}: played as #{ogv}")
+        NATIVE_PLAY_MOVIE.call(ogv, 100, cancellable ? true : false)
+      else
+        NXCompat.log("movie #{filename}: Windows video player, skipped (no .ogv beside it)")
+      end
+      nil
+    end
+  end
 
   # Essentials' MapFactoryHelper.getMapDims loads a whole map file to learn
   # its width and height: the first map with connections loads every
@@ -1214,7 +1242,48 @@ module NXCompat
   # "undefined method `times' for String" after the title screen).
   READ_BYTE = /\.read\(1\)\[0\]/
 
+  # Accents saved as Windows-1252 bytes in a UTF-8 script (Pokemon Zeta's
+  # "Pok\xE9mon" in PokemonOrgBattleRules): invalid UTF-8, which made every
+  # regexp test on the script raise (no fix applied to it) and showed as a
+  # broken character. Each invalid byte is read as Windows-1252.
+  def self.scrub_cp1252(name, src)
+    return src if src.valid_encoding?
+    n = 0
+    out = src.scrub do |b|
+      n += 1
+      b.dup.force_encoding("Windows-1252").encode("UTF-8", invalid: :replace, undef: :replace)
+    end
+    log("script #{name}: #{n} Windows-1252 bytes read as UTF-8")
+    out
+  end
+
+  # Called by binding-mri.cpp when Ruby 3 refuses to parse a script (before
+  # any of it runs): the rewritten script, or nil. Ruby 1.8 parsed `break`
+  # and `next` outside a loop and failed only when they ran (Pokemon Zeta's
+  # Thunder Fang: `break if !opponent.pbCanParalyze?`, meant to skip the
+  # paralysis); here they leave the method, as `return`.
+  JUMP_ERR = /:(\d+): Invalid (break|next)/
+
+  def self.fix_syntax(name, src, message)
+    lines = message.to_s.scan(JUMP_ERR)
+    return nil if lines.empty?
+    rows = src.split("\n", -1)
+    n = 0
+    lines.each do |num, word|
+      i = num.to_i - 1
+      next unless rows[i] && rows[i] =~ /\b#{word}\b/
+      rows[i] = rows[i].sub(/\b#{word}\b/, "return")
+      n += 1
+    end
+    return nil if n == 0
+    log("script #{name}: #{n} Ruby 1.8 break/next outside a loop turned into return")
+    rows.join("\n")
+  rescue Exception
+    nil
+  end
+
   def self.fix_script(name, src)
+    src = scrub_cp1252(name, src)
     return src if ruby3_game?
     if src.match?(READ_BYTE)
       n = src.scan(READ_BYTE).size
