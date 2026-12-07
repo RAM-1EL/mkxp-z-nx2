@@ -346,7 +346,16 @@ struct Movie
         const THEORAPLAY_AudioPacket *audio;
         while ((audio = THEORAPLAY_getAudio(decoder)) != NULL) {
             queueAudioPacket(audio);
+#ifdef __SWITCH__
+            /* 1 s ahead, not 200 ms: sound is only handed over here, from the
+             * drawing loop, and 200 ms was less than the sound thread's own
+             * buffers (~280 ms). The first movie's first frames take longer to
+             * draw (the GPU sets up for them): the sound ran dry, and with
+             * B58's "start full" it started late. */
+            if (audio->playms >= now + 1000) {
+#else
             if (audio->playms >= now + BUFFER_LEN_MS) {  // don't let this get too far ahead.
+#endif
                 break;
             }
         }
