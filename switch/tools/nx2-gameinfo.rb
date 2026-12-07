@@ -114,7 +114,7 @@ puts "   titre : #{title.inspect}, moteur : #{maker}, Library=#{lib.inspect}"
 crypt = files.select { |f| f =~ /\.rgss(ad|2a|3a)\z/i }
 puts "   archive chiffrée : #{crypt.join(', ')} (mkxp-z la lit ; les scripts ne sont pas analysables ici)" unless crypt.empty?
 if (j = src.find("mkxp.json"))
-  cfg = (JSON.parse(src.read(j).gsub(%r{^\s*//.*$}, "")) rescue nil)
+  cfg = (JSON.parse(src.read(j).gsub(%r{^\s*//.*$}, "").gsub(/,(\s*[}\]])/, '\\1')) rescue nil)
   keys = cfg ? cfg.slice("rgssVersion", "defScreenW", "defScreenH", "fixedFramerate", "midiSoundFont",
                          "preloadScript", "pathCache", "execName").compact : "illisible"
   puts "   mkxp.json : #{keys}"
