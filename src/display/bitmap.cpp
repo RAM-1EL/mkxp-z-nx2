@@ -4615,6 +4615,54 @@ SDL_Surface *Bitmap::drawTextInner(FT_Face font, const char *str, SDL_Color &c, 
 }
 #endif // MKXPZ_RETRO
 
+#if defined(__SWITCH__) && !defined(MKXPZ_RETRO)
+/* An outline for txt (ABGR8888) when SDL_ttf cannot draw one: see drawText. */
+static SDL_Surface *nxMakeOutline(SDL_Surface *txt, const SDL_Color &c, const SDL_Color &co, int o)
+{
+    static bool logged;
+    if (!logged) {
+        logged = true;
+        Debug() << "[nx] text outline drawn by mkxp-z (SDL_ttf failed:" << SDL_GetError() << ")";
+    }
+    if (!txt || o <= 0 || txt->format->BytesPerPixel != 4)
+        return nullptr;
+    SDL_Surface *out = SDL_CreateRGBSurfaceWithFormat(0, txt->w + 2 * o, txt->h + 2 * o, 32,
+                                                      SDL_PIXELFORMAT_ABGR8888);
+    if (!out)
+        return nullptr;
+    const Uint32 amask = txt->format->Amask;
+    const int ashift = txt->format->Ashift;
+    const int textA = c.a ? c.a : 255;
+    SDL_LockSurface(txt);
+    SDL_LockSurface(out);
+    for (int y = 0; y < out->h; y++) {
+        Uint32 *row = (Uint32 *)((Uint8 *)out->pixels + y * out->pitch);
+        for (int x = 0; x < out->w; x++) {
+            int best = 0;
+            for (int dy = -o; dy <= o && best < 255; dy++) {
+                int sy = y - o + dy;
+                if (sy < 0 || sy >= txt->h)
+                    continue;
+                const Uint32 *srow = (const Uint32 *)((const Uint8 *)txt->pixels + sy * txt->pitch);
+                for (int dx = -o; dx <= o; dx++) {
+                    int sx = x - o + dx;
+                    if (sx < 0 || sx >= txt->w)
+                        continue;
+                    int a = (srow[sx] & amask) >> ashift;
+                    if (a > best)
+                        best = a;
+                }
+            }
+            int cov = std::min(255, best * 255 / textA);
+            row[x] = SDL_MapRGBA(out->format, co.r, co.g, co.b, (Uint8)(cov * co.a / 255));
+        }
+    }
+    SDL_UnlockSurface(out);
+    SDL_UnlockSurface(txt);
+    return out;
+}
+#endif
+
 void Bitmap::drawText(Exception &exception, const IntRect &rect, const char *str, int align)
 {
     GUARD(guardDisposed(exception));
@@ -4879,6 +4927,16 @@ void Bitmap::drawText(Exception &exception, const IntRect &rect, const char *str
         else
             outline = TTF_RenderUTF8_Blended(sdlOutline, str, co);
         
+#ifdef __SWITCH__
+        /* SDL_ttf's stroked rendering returned NULL on the Switch, without an
+         * error of its own (Pocket Mirror, the first RGSS3 game run, whose
+         * text is outlined by default: crash on its first window). The
+         * outline is then made here from the text itself: each pixel takes
+         * the strongest coverage within scaledOutlineSize, in the outline
+         * colour, on a surface 2 * scaledOutlineSize larger, as SDL_ttf's. */
+        if (!outline)
+            outline = nxMakeOutline(txtSurf, c, co, scaledOutlineSize);
+#endif
         if (!outline) {
             SDL_FreeSurface(txtSurf);
             throw Exception(Exception::SDLError, "Error creating text outline: %s",
