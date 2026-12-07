@@ -1076,6 +1076,67 @@ module NXRegexFix
   end
 end
 
+# Ruby 1.8 allowed `when 2: stmt`; Ruby 1.9 removed the colon form, `then`
+# is needed (Pokemon Project Revival's contest scripts: 146 of them). Rewrites the colon that ends the condition
+# of a `when` line: the first ':' outside strings and brackets, not part of
+# '::' or of a :symbol, with no ternary '?' before it on the line.
+module NXWhenFix
+  LINE = /\A([ \t]*when[ \t]+)(.*)\z/mn
+
+  def self.fix(src)
+    # Bytes: every character looked at is ASCII, and old scripts are not
+    # always valid UTF-8 (Latin-1 text).
+    enc = src.encoding
+    bin = src.b
+    return [src, 0] unless bin.match?(/^[ \t]*when\b/)
+    n = 0
+    out = bin.each_line.map do |line|
+      m = LINE.match(line)
+      next line unless m
+      head, rest = m[1], m[2]
+      i = colon_at(rest)
+      next line unless i
+      n += 1
+      head + rest[0...i] + " then" + rest[(i + 1)..]
+    end.join
+    return [src, 0] if n == 0
+    [out.force_encoding(enc), n]
+  end
+
+  # Index in s of the `when` condition's colon, or nil.
+  def self.colon_at(s)
+    depth = 0
+    quote = nil
+    i = 0
+    while i < s.length
+      c = s[i]
+      if quote
+        if c == "\\" then i += 1
+        elsif c == quote then quote = nil
+        end
+      else
+        case c
+        when '"', "'", "`" then quote = c
+        when "#" then return nil                 # comment: no colon form here
+        when "(", "[", "{" then depth += 1
+        when ")", "]", "}" then depth -= 1
+        when "?" then return nil if depth == 0   # ternary (or ?x literal): leave alone
+        when ":"
+          prev = i > 0 ? s[i - 1] : " "
+          nxt = s[i + 1] || "\n"
+          if nxt == ":"
+            i += 2                                # '::'
+            next
+          end
+          return i if depth == 0 && prev !~ /[\s:]/ && nxt =~ /[\s]/
+        end
+      end
+      i += 1
+    end
+    nil
+  end
+end
+
 module NXCompat
   # `io.read(1)[0]` was the byte as an Integer in Ruby 1.8, a one-character
   # String in Ruby 3 (Uranium's OGG length reader then fails with
@@ -1089,6 +1150,8 @@ module NXCompat
       src = src.gsub(READ_BYTE, ".read(1).getbyte(0)")
       log("script #{name}: #{n} read(1)[0] byte reads fixed")
     end
+    src, n = NXWhenFix.fix(src)
+    log("script #{name}: #{n} Ruby 1.8 `when x:` turned into `when x then`") if n > 0
     return src unless src.include?("\\x") || src.include?("/n")
     out, n = NXRegexFix.fix(src)
     log("script #{name}: #{n} Ruby 1.8 regexps converted") if n > 0
