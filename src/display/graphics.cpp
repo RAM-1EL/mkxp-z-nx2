@@ -79,7 +79,16 @@
 
 #define DEF_FRAMERATE (rgssVer == 1 ? 40 : 60)
 
+#ifdef __SWITCH__
+/* 150 frames ahead, not 30: Ogg files put about 1 s of sound in a page
+ * stored next to the picture's end of that second (Pocket Mirror: every
+ * movie, 3.8 s for gameover.ogv). 30 frames, 0.5 s at 60 fps, could not
+ * reach it: the sound came late, then was thrown away (pops). 150 frames
+ * of 560x432 are ~145 MB. */
+#define DEF_MAX_VIDEO_FRAMES 150
+#else
 #define DEF_MAX_VIDEO_FRAMES 30
+#endif
 #define VIDEO_DELAY 10
 #ifdef __SWITCH__
 /* 4096 samples (~46 ms of stereo 44.1 kHz) per buffer, ~280 ms queued in
@@ -394,7 +403,10 @@ struct Movie
                     /* 1 s late, not 200 ms, before sound is thrown away to
                      * catch up: each throw was a "pop" (Pocket Mirror's intro:
                      * 85 of them, the sound ~0.5 s behind). */
-                    if (currentTicks >= audioPacketAndOffset->audio->playms + 1000) {
+                    /* Sound from before the first page's time is known is
+                     * stamped 0 ms: never thrown away as late. */
+                    if (audioPacketAndOffset->audio->playms > 0 &&
+                        currentTicks >= audioPacketAndOffset->audio->playms + 1000) {
                         if (++nxAudioDropped <= 4)
                             Debug() << "[nx] movie sound: picture at" << (unsigned)currentTicks << "ms, dropped sound of"
                                     << (unsigned)audioPacketAndOffset->audio->playms << "ms";
