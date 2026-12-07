@@ -650,6 +650,7 @@ class << Graphics
     if (t = NXThreads.current)
       return NXThreads.yield_from(t, 0.0)
     end
+    NXReset.check
     NXScreen.check
     NXFreeze.frame
     NXTriggerRelease.check
@@ -1531,6 +1532,28 @@ module NXPadKeys
   end
 end
 
+# A game that presses F12 itself through keybd_event to restart RPG Maker
+# within the same program (Pocket Mirror's "Clear Memory": it saves to
+# Quick_Save, presses F12, and its next first scene, told by a global
+# variable, loads it back). The Switch's F12 relaunches the whole NRO
+# (nx2_restart), which loses that variable: the player was back at the
+# title. Here the next Graphics.update raises RGSSReset as RGSS does on F12:
+# rgss_main runs its block again, scripts and globals kept.
+module NXReset
+  @pending = false
+
+  def self.request
+    @pending = true
+  end
+
+  def self.check
+    return unless @pending
+    @pending = false
+    NXCompat.log("F12 pressed by the game: in-process reset")
+    raise(defined?(::RGSSReset) ? ::RGSSReset : ::Reset)
+  end
+end
+
 module NXWin32
   FAKE = {
     "rgss linker:rgsslinker_initialize" => ->(*) { 1 },
@@ -1545,6 +1568,12 @@ module NXWin32
     # win32_wrap.rb, each call wrote a line to mkxp-err.log on the SD card.
     # 0: no power status, the game sees no low battery.
     "kernel32:getsystempowerstatus" => ->(*) { 0 },
+    # A game pressing F12 itself (keybd_event): NXReset. Other keys do
+    # nothing (Alt+Enter, full screen: always full screen here).
+    "user32:keybd_event" => ->(vk = 0, _scan = 0, flags = 0, *) {
+      NXReset.request if vk.to_i == 0x7B && (flags.to_i & 2) == 0
+      0
+    },
   }
   @simulated = {}
   def self.simulated = @simulated

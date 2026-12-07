@@ -96,7 +96,12 @@ puts "== #{src.label}"
 puts "   #{files.size} fichiers, #{(files.sum { |f| src.size(f) } / 1048576.0).round} Mo"
 
 # --- Game.ini, RGSS
-ini = (f = src.find("Game.ini")) ? src.read(f).force_encoding("BINARY") : ""
+# Game.ini, or another top-level .ini with a [Game] section (Uranium.ini,
+# "Pocket Mirror.ini": named after the game's .exe, as the engine accepts).
+ini_file = src.find("Game.ini") || files.find do |f|
+  f !~ %r{/} && f =~ /\.ini\z/i && src.read(f).force_encoding("BINARY") =~ /^\[Game\]/i
+end
+ini = ini_file ? src.read(ini_file).force_encoding("BINARY") : ""
 title = ini[/^Title=(.*)$/i, 1]&.strip&.force_encoding("UTF-8")&.scrub
 lib = ini[/^Library=(.*)$/i, 1]&.strip
 scripts_path = ini[/^Scripts=(.*)$/i, 1]&.strip
@@ -108,6 +113,9 @@ rgss = case lib.to_s
 rgss ||= if files.any? { |f| f =~ /\.rvdata2\z/i } then 3
          elsif files.any? { |f| f =~ /\.rvdata\z/i } then 2
          elsif files.any? { |f| f =~ /\.rxdata\z/i } then 1
+         elsif files.any? { |f| f =~ /\.rgss3a\z/i } then 3
+         elsif files.any? { |f| f =~ /\.rgss2a\z/i } then 2
+         elsif files.any? { |f| f =~ /\.rgssad\z/i } then 1
          end
 maker = { 1 => "RPG Maker XP (RGSS1)", 2 => "RPG Maker VX (RGSS2)", 3 => "RPG Maker VX Ace (RGSS3)" }[rgss] || "inconnu"
 puts "   titre : #{title.inspect}, moteur : #{maker}, Library=#{lib.inspect}"
