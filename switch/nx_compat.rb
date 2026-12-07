@@ -132,6 +132,7 @@ module NXCompat
     ["Object", :update_passable_tiles] => ->(mod) { fix_passable_tiles(mod) },
     ["Object", :get_raw_keystates] => ->(mod) { fix_raw_keystates(mod) },
     ["Object", :common_keystate] => ->(mod) { fix_mouse_keystate(mod) },
+    ["Bitmap", :export_png] => ->(mod) { fix_bitmap_export(mod) },
     ["Array", :first] => ->(mod) { fix_array_ends(mod, :first) },
     ["Array", :last] => ->(mod) { fix_array_ends(mod, :last) },
     ["String", :getbyte] => ->(mod) { fix_string(mod, :getbyte) },
@@ -317,6 +318,60 @@ module NXCompat
       orig.bind(self).call(vkey, *a)
     end
     mod.send(:private, :common_keystate)
+  end
+
+  # Zeus81's Bitmap Export (Pokemon Empyrean's player sprite, built from
+  # clothing layers and saved to Graphics/Characters) reads the pixels from
+  # RPG Maker's own memory through RtlMoveMemory: here it read zeros and wrote
+  # fully transparent PNGs, an invisible player. Its methods are rewritten on
+  # Bitmap#raw_data (RGBA, top row first); get_data / set_data keep the
+  # Windows layout the script uses (BGRA, bottom row first), so bitmaps it
+  # marshals stay readable both ways.
+  def self.bgra_flip(data, w, h)
+    rows = data.unpack("a#{w * 4}" * h).reverse.join
+    rows.unpack("V*").map { |v| (v & 0xff00ff00) | ((v & 0xff) << 16) | ((v >> 16) & 0xff) }.pack("V*")
+  end
+
+  def self.fix_bitmap_export(mod)
+    mod.send(:define_method, :last_row_address) { 0 }
+    mod.send(:define_method, :get_data) do
+      NXCompat.bgra_flip(raw_data, width, height)
+    end
+    mod.send(:define_method, :set_data) do |data|
+      self.raw_data = NXCompat.bgra_flip(data, width, height)
+    end
+    mod.send(:define_method, :_dump) do |_level = -1|
+      Marshal.dump([width, height, Zlib::Deflate.deflate(get_data, 9)])
+    end
+    mod.define_singleton_method(:_load) do |dump|
+      w, h, data = *Marshal.load(dump)
+      b = new(w, h)
+      b.set_data(Zlib::Inflate.inflate(data))
+      b
+    end
+    mod.send(:define_method, :export_png) do |filename, &on_finish|
+      raw = raw_data
+      w4 = width * 4
+      z = Zlib::Deflate.new(9)
+      height.times { |y| z << "\0" << raw.byteslice(y * w4, w4) }
+      idat = z.finish
+      z.close
+      chunk = ->(f, t, d) { f.write([d.bytesize].pack("N"), t, d, [Zlib.crc32(t + d)].pack("N")) }
+      File.open(filename, "wb") do |f|
+        f.write("\x89PNG\r\n\x1a\n".b)
+        chunk.(f, "IHDR", [width, height, 8, 6, 0, 0, 0].pack("N2C5"))
+        chunk.(f, "IDAT", idat)
+        chunk.(f, "IEND", "")
+      end
+      on_finish.call if on_finish
+    end
+    mod.send(:define_method, :export_bmp) do |filename|
+      data = get_data
+      File.open(filename, "wb") do |f|
+        f.write(["BM", data.bytesize + 54, 0, 54, 40, width, height, 1, 32, 0, data.bytesize, 0, 0, 0, 0].pack("a2L6S2L6"))
+        f.write(data)
+      end
+    end
   end
 
   # Graphics.delta (time since the last frame) was in microseconds up to
