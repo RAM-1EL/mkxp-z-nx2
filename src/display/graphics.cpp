@@ -1987,6 +1987,9 @@ bool Graphics::updateMovieInput(Movie *movie) {
 }
 
 Movie *Graphics::playMovie(Exception &exception, const char *filename, int volume_, bool skippable) {
+#ifdef __SWITCH__
+    Debug() << "[nx] movie start:" << filename;
+#endif
     if (shState->config().enableHires) {
         Debug() << "BUG: High-res Graphics playMovie not implemented";
     }

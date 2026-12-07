@@ -120,6 +120,16 @@ Result __wrap_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_m
                            int cpuid)
 {
     Result rc;
+    /* Threads made through pthread / std::thread (theoraplay's movie decoder,
+     * the movie audio thread) got the small default stack; decoding Vorbis
+     * and Theora there could overflow it into other memory (Pocket Mirror:
+     * random crashes right after its intro movie, a 2-argument method
+     * reported as taking 0). At least 1 MB when the stack is ours to make. */
+    if (!stack_mem && stack_sz < 0x100000) {
+        if (nx_thread_logs < 24)
+            fprintf(stderr, "[nx] thread stack %zu KB -> 1024 KB\n", stack_sz / 1024);
+        stack_sz = 0x100000;
+    }
     if (cpuid == -2 && nx_rr_cores) {
         int core = nx_cores[nx_next_core++ % nx_rr_cores];
         rc = __real_threadCreate(t, entry, arg, stack_mem, stack_sz, prio, core);
