@@ -413,27 +413,54 @@ void Config::read(int argc, char *argv[], int forceRgssVersion) {
     SET_OPT(fontOutlineCrop, boolean);
 #ifdef __SWITCH__
     {
-        /* "fontLegacySizing": true/false in the game's mkxp.json; when absent,
-         * on for games made for the Reborn team's mkxp-z 2.4.2 fork, which
-         * the extra "d"/"e"/"f" binding names give away. */
+        /* "fontLegacySizing": true/false in the game's mkxp.json. When absent,
+         * on for games made for mkxp-z 2.4.2 or older, whose font sizes are
+         * tuned for its size * 0.9 (pixel fonts then land on whole pixels):
+         * - Essentials v19 and later (its plugin system's
+         *   Data/PluginScripts.rxdata): Infinite Fusion, Hero Legacy (v21.1,
+         *   ships mkxp-z 2.4.2);
+         * - the Reborn team's 2.4.2 fork, given away by its extra "d"/"e"/"f"
+         *   binding names;
+         * unless the mkxp.json uses font options of later mkxp-z versions,
+         * which size fonts as RPG Maker does (Insurgence). Games for RPG
+         * Maker's own Ruby 1.8 (Xenoverse, Uranium) keep RPG Maker's sizing. */
         auto &base = baseConf.as_object(failure);
         failure = false;
         json::value &legacy = base["fontLegacySizing"];
         json::value &bn = base["bindingNames"];
+        const char *why = 0;
         if (legacy.is_boolean()) {
             fontLegacySizing = legacy.as_boolean(failure);
+            why = "mkxp.json";
         } else {
             fontLegacySizing = false;
             if (bn.is_object()) {
                 auto &names = bn.as_object(failure);
                 for (const char *k : { "d", "e", "f" })
-                    if (names.count(k) && names[k].is_string())
+                    if (names.count(k) && names[k].is_string()) {
                         fontLegacySizing = true;
+                        why = "Reborn's mkxp-z fork";
+                    }
             }
+            if (!fontLegacySizing) {
+                if (FILE *pf = fopen("Data/PluginScripts.rxdata", "rb")) {
+                    fclose(pf);
+                    fontLegacySizing = true;
+                    why = "Essentials v19+ (Data/PluginScripts.rxdata)";
+                }
+            }
+            if (fontLegacySizing)
+                for (const char *k : { "fontScale", "fontKerning", "fontHinting",
+                                       "fontHeightReporting", "fontOutlineCrop" })
+                    if (base.count(k) && !base[k].is_null()) {
+                        fontLegacySizing = false;
+                        Debug() << "[nx] RPG Maker font sizing: mkxp.json has" << k << "(recent mkxp-z)";
+                        break;
+                    }
         }
         failure = false;
         if (fontLegacySizing)
-            Debug() << "[nx] legacy font sizing (size * 0.9, mkxp-z 2.4.2)";
+            Debug() << "[nx] legacy font sizing (size * 0.9, mkxp-z 2.4.2):" << why;
     }
 #endif
     fillStringVec(opts["rubyLoadpath"], rubyLoadpaths);
