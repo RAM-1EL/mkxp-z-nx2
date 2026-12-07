@@ -81,7 +81,14 @@
 
 #define DEF_MAX_VIDEO_FRAMES 30
 #define VIDEO_DELAY 10
+#ifdef __SWITCH__
+/* 4096 samples (~46 ms of stereo 44.1 kHz) per buffer, ~280 ms queued in
+ * all: with 2048, ~140 ms, the movie's sound broke up (Pocket Mirror's
+ * intro, the first movie played, while the game was still loading). */
+#define MOVIE_AUDIO_BUFFER_SIZE 4096
+#else
 #define MOVIE_AUDIO_BUFFER_SIZE 2048
+#endif
 #define BUFFER_LEN_MS 200
 
 #define GUARD_V(value, expression) do { expression; if (exception.is_error()) return value; } while (0)
@@ -411,6 +418,16 @@ struct Movie
                 if(!audioQueueHead) audioQueueTail = NULL;
             }
 
+#ifdef __SWITCH__
+            /* Nothing decoded yet: the buffer was queued empty, and the
+             * source, out of data, stopped and restarted (crackles). It
+             * waits for data instead. */
+            if (remainingSamples == MOVIE_AUDIO_BUFFER_SIZE) {
+                ++procBufs;
+                movieSleep(AUDIO_SLEEP);
+                break;
+            }
+#endif
             alBufferData(alBuffers[procBufs], channels == 1 ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16, audioBuffer,
                 (MOVIE_AUDIO_BUFFER_SIZE - remainingSamples) * sizeof(ALshort), sampleRate);
             alSourceQueueBuffers(audioSource, 1, &alBuffers[procBufs]);     
