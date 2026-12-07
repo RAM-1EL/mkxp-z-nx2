@@ -390,9 +390,16 @@ struct Movie
                     audioPacketAndOffset = audioQueueHead;
 
                     // Skip packets to catch up
-                    if (currentTicks >= audioPacketAndOffset->audio->playms + BUFFER_LEN_MS) {
 #ifdef __SWITCH__
-                        ++nxAudioDropped;
+                    /* 1 s late, not 200 ms, before sound is thrown away to
+                     * catch up: each throw was a "pop" (Pocket Mirror's intro:
+                     * 85 of them, the sound ~0.5 s behind). */
+                    if (currentTicks >= audioPacketAndOffset->audio->playms + 1000) {
+                        if (++nxAudioDropped <= 4)
+                            Debug() << "[nx] movie sound: picture at" << (unsigned)currentTicks << "ms, dropped sound of"
+                                    << (unsigned)audioPacketAndOffset->audio->playms << "ms";
+#else
+                    if (currentTicks >= audioPacketAndOffset->audio->playms + BUFFER_LEN_MS) {
 #endif
                         audioQueueHead = audioPacketAndOffset->next;
                         THEORAPLAY_freeAudio(audioPacketAndOffset->audio);
@@ -454,7 +461,10 @@ struct Movie
              * "Astral Shift" intro, played while the game still loads). */
             if (streamMovieAudioState != AL_PLAYING &&
                 (procBufs == 0 || !THEORAPLAY_isDecoding(decoder))) {
-                ++nxAudioStarts;
+                if (++nxAudioStarts <= 6)
+                    Debug() << "[nx] movie sound start" << nxAudioStarts << ": picture at" << (unsigned)currentTicks
+                            << "ms, sound queued up to"
+                            << (unsigned)(audioQueueHead ? audioQueueHead->audio->playms : 0) << "ms";
                 alSourcePlay(audioSource);
             }
 #else
