@@ -745,6 +745,18 @@ void FileSystem::openReadRaw(SDL_RWops &ops, const char *filename,
 
   PHYSFS_File *handle = PHYSFS_openRead(normalize(filename, 0, 0).c_str());
 
+#ifdef __SWITCH__
+  /* As on Windows, the name matches whatever its case: Pokemon Zeta loads
+   * "Graphics/windowskins/..." (folder Windowskins) through load_data, as
+   * old Essentials do when a Game.rgssad is present (pbGetFileChar). */
+  if (!handle) {
+    std::string n = normalize(filename, 0, 0);
+    const char *real = desensitize(n.c_str());
+    if (real != n.c_str())
+      handle = PHYSFS_openRead(real);
+  }
+#endif
+
   if (!handle)
     throw Exception(Exception::NoFileError, "%s", filename);
 

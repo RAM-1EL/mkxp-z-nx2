@@ -1697,4 +1697,41 @@ module NXWin32
 end
 Win32API.singleton_class.prepend(NXWin32) if defined?(Win32API)
 
+# Essentials up to v17 load Data/PkmnAnimations.rxdata again for every move
+# and common animation (pbAnimation, pbCommonAnimation): 1.5 MB in Pokemon
+# Zeta, 130-160 ms each time on the Switch, a stutter (40 -> 35 fps) at each
+# attack. The loaded list is kept and served again; save_data to that file
+# (the game's animation editor) drops it.
+module NXAnimCache
+  PATH = %r{\A(?:\./)?Data/PkmnAnimations\.r[xv]data\z}i
+  class << self
+    attr_accessor :path, :data
+  end
+end
+module Kernel
+  if private_method_defined?(:load_data) && !private_method_defined?(:nx_anim_load_data)
+    alias_method :nx_anim_load_data, :load_data
+    def load_data(*a)
+      f = a[0]
+      return nx_anim_load_data(*a) unless a.size == 1 && f.is_a?(String) && f =~ NXAnimCache::PATH
+      key = f.downcase.sub(%r{\A\./}, "")
+      return NXAnimCache.data if NXAnimCache.path == key
+      r = nx_anim_load_data(*a)
+      NXAnimCache.data = r
+      NXAnimCache.path = key
+      NXCompat.log("#{f}: kept for the next animations")
+      r
+    end
+    private :load_data
+  end
+  if private_method_defined?(:save_data) && !private_method_defined?(:nx_anim_save_data)
+    alias_method :nx_anim_save_data, :save_data
+    def save_data(obj, f, *a)
+      NXAnimCache.path = NXAnimCache.data = nil if f.is_a?(String) && f =~ NXAnimCache::PATH
+      nx_anim_save_data(obj, f, *a)
+    end
+    private :save_data
+  end
+end
+
 NXCompat.log("loaded")
