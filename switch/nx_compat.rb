@@ -112,6 +112,7 @@ module NXCompat
     ["Game_System", :hm7=] => ->(mod) { fix_hm7(mod) },
     ["Window_TextEntry_Keyboard", :update] => ->(mod) { fix_text_entry(mod) },
     ["Object", :map_alt_sprite_letters_for_pokemon] => ->(mod) { fix_alt_sprites(mod) },
+    ["Object", :update_passable_tiles] => ->(mod) { fix_passable_tiles(mod) },
     ["String", :getbyte] => ->(mod) { fix_string(mod, :getbyte) },
     ["String", :setbyte] => ->(mod) { fix_string(mod, :setbyte) },
     ["String", :bytesize] => ->(mod) { fix_string(mod, :bytesize) },
@@ -198,6 +199,22 @@ module NXCompat
       fast || orig.bind(self).call(name)
     end
     mod.send(:private, :map_alt_sprite_letters_for_pokemon)
+  end
+
+  # Pokemon Reborn's pathfinding (VASP) rebuilds its list of blocked tiles
+  # on every map change, before the change, so on the map being left: each
+  # tile is tested with passable?, which walks every event of the map
+  # (Reborn City: 68x76 tiles x 179 events, ~925,000 checks per transfer).
+  # The list is only read by calc_path, which rebuilds it first: the call
+  # from the map-change handler (a block) is skipped.
+  def self.fix_passable_tiles(mod)
+    orig = mod.instance_method(:update_passable_tiles)
+    mod.send(:define_method, :update_passable_tiles) do |*a|
+      loc = caller_locations(1, 1)&.first
+      next nil if loc && loc.label.to_s.start_with?("block")
+      orig.bind(self).call(*a)
+    end
+    mod.send(:private, :update_passable_tiles)
   end
 
   # Singleton methods: Encryption.xor (Infinite Fusion) decrypts its data
@@ -454,6 +471,26 @@ module NXFreeze
   end
 end
 
+# Pokemon Reborn: ZL held = turbo, the speed following how far the trigger
+# is pressed (pbDynamicTurbo, called only while it reads above 0). A PC
+# trigger passes small values on release, bringing the speed back down;
+# the Switch's ZL jumps from full to 0, so the game stayed at full speed.
+# On release the game gets pbDynamicTurbo(0.0), its normal speed.
+module NXTriggerRelease
+  @down = false
+  def self.check
+    return unless Object.private_method_defined?(:pbDynamicTurbo) || Object.method_defined?(:pbDynamicTurbo)
+    v = ::Input::Controller.axes_trigger[0].to_f
+    if v > 0.0
+      @down = true
+    elsif @down
+      @down = false
+      TOPLEVEL_BINDING.receiver.send(:pbDynamicTurbo, 0.0)
+    end
+  rescue StandardError
+  end
+end
+
 class << Input
   alias_method :nx_speed_input_update, :update
   def update(*args)
@@ -472,6 +509,7 @@ class << Graphics
     end
     NXScreen.check
     NXFreeze.frame
+    NXTriggerRelease.check
     if NXQuiet.dropped != @nx_quiet_logged
       @nx_quiet_logged = NXQuiet.dropped
       NXCompat.log("#{@nx_quiet_logged} constant redefinition warnings hidden so far")
