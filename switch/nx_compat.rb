@@ -131,6 +131,8 @@ module NXCompat
     ["Object", :map_alt_sprite_letters_for_pokemon] => ->(mod) { fix_alt_sprites(mod) },
     ["Object", :update_passable_tiles] => ->(mod) { fix_passable_tiles(mod) },
     ["Object", :get_raw_keystates] => ->(mod) { fix_raw_keystates(mod) },
+    ["Array", :first] => ->(mod) { fix_array_ends(mod, :first) },
+    ["Array", :last] => ->(mod) { fix_array_ends(mod, :last) },
     ["String", :getbyte] => ->(mod) { fix_string(mod, :getbyte) },
     ["String", :setbyte] => ->(mod) { fix_string(mod, :setbyte) },
     ["String", :bytesize] => ->(mod) { fix_string(mod, :bytesize) },
@@ -267,6 +269,21 @@ module NXCompat
       orig.bind(self).call(*a)
     end
     mod.send(:private, :update_passable_tiles)
+  end
+
+  # Essentials v18 redefines Array#first and #last without their count
+  # argument (self[0], self[-1]): first(n) raised ArgumentError everywhere,
+  # in Ruby's own library and here (Project Revival: the profile report).
+  # The game's version answers without an argument, Ruby's with one.
+  ARRAY_ENDS = { first: ::Array.instance_method(:first), last: ::Array.instance_method(:last) }
+
+  def self.fix_array_ends(mod, name)
+    game = mod.instance_method(name)
+    return if game.arity != 0
+    ruby = ARRAY_ENDS[name]
+    mod.send(:define_method, name) do |*a|
+      a.empty? ? game.bind_call(self) : ruby.bind_call(self, *a)
+    end
   end
 
   # win32_wrap.rb answers GetAsyncKeyState / GetKeyState from the keyboard
