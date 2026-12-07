@@ -226,6 +226,20 @@ module NXCompat
     mod.send(:private, :update_passable_tiles)
   end
 
+  # Pokemon Reborn writes its battle log (AI scoring, ~20 lines per enemy
+  # move choice) with one File.open per line, after File.exist? checks on
+  # the folder and file: ~7 ms each on the SD card, a 0.3 s stall per turn.
+  # Lines are kept in memory and appended at most once a second (and at
+  # exit) by NXDebugLog; same file, same content.
+  def self.fix_debug_log(mod, name)
+    mod.define_singleton_method(name) do |msg|
+      next unless $INTERNAL
+      file = (mod.class_variable_get(:@@filename) rescue "")
+      next if file.nil? || file == ""
+      NXDebugLog.add(file, mod.class_variable_get(:@@foldername), "#{msg}\r\n")
+    end
+  end
+
   # Singleton methods: Encryption.xor (Infinite Fusion) decrypts its data
   # files byte by byte in Ruby (~2 s at startup); NX2.xor does it in C. The
   # result is compared with the game's method on a sample first.
@@ -233,6 +247,8 @@ module NXCompat
     ["Encryption", :xor] => ->(mod) { fix_xor(mod) },
     ["MapFactoryHelper", :getMapDims] => ->(mod) { fix_map_dims(mod) },
     ["Updater", :shouldUseBuiltInUpdater?] => ->(mod) { fix_updater(mod) },
+    ["PBDebug", :log] => ->(mod) { fix_debug_log(mod, :log) },
+    ["PBDebug", :dump] => ->(mod) { fix_debug_log(mod, :dump) },
   }
 
   # Essentials' MapFactoryHelper.getMapDims loads a whole map file to learn
@@ -500,6 +516,42 @@ module NXTriggerRelease
   end
 end
 
+# Buffered appends for PBDebug (see NXCompat.fix_debug_log).
+module NXDebugLog
+  @buf = {}
+  @last = 0.0
+  @dirs = {}
+  def self.add(file, dir, text)
+    @dirs[dir] ||= begin
+      Dir.mkdir(dir) unless File.exist?(dir)
+      true
+    rescue StandardError
+      true
+    end
+    (@buf[file] ||= +"") << text
+    flush if @buf[file].bytesize > 262_144
+  end
+
+  def self.tick
+    return if @buf.empty?
+    t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    return if t - @last < 1.0
+    @last = t
+    flush
+  end
+
+  def self.flush
+    @buf.each do |file, text|
+      File.delete(file) if File.exist?(file) && File.size(file) > 10_000_000
+      File.open(file, "ab") { |f| f.write(text) }
+    rescue StandardError
+      $INTERNAL = false
+    end
+    @buf.clear
+  end
+end
+at_exit { NXDebugLog.flush rescue nil }
+
 class << Input
   alias_method :nx_speed_input_update, :update
   def update(*args)
@@ -519,6 +571,7 @@ class << Graphics
     NXScreen.check
     NXFreeze.frame
     NXTriggerRelease.check
+    NXDebugLog.tick
     if NXQuiet.dropped != @nx_quiet_logged
       @nx_quiet_logged = NXQuiet.dropped
       NXCompat.log("#{@nx_quiet_logged} constant redefinition warnings hidden so far")
