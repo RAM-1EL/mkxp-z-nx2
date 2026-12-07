@@ -1656,6 +1656,10 @@ module NXWin32
       after.to_i == 0 && cls.to_s.start_with?("RGSS Player") ? 1 : 0
     },
     "user32:findwindow" => ->(cls = nil, *) { cls.to_s.start_with?("RGSS Player") ? 1 : 0 },
+    # The window title, which Essentials' data loading updates for each map
+    # ("Loading: 42%", 788 calls in Pokemon Empyrean): each call wrote a line
+    # to mkxp-err.log on the SD card. No title here: answered 1, unlogged.
+    "user32:setwindowtext" => ->(*) { 1 },
     # Essentials' pbBatteryLow?, on every frame of the map: through
     # win32_wrap.rb, each call wrote a line to mkxp-err.log on the SD card.
     # 0: no power status, the game sees no low battery.
@@ -1673,7 +1677,7 @@ module NXWin32
     FAKE["#{dll}:xinputgetstate"] = ->(pad = 0, buf = nil, *) { NXPad.get_state(pad, buf) }
     FAKE["#{dll}:xinputsetstate"] = ->(*) { 0 }
   end
-  %w[findwindowex findwindow].each { |f| FAKE["user32:#{f}a"] = FAKE["user32:#{f}"] }
+  %w[findwindowex findwindow setwindowtext].each { |f| FAKE["user32:#{f}a"] = FAKE["user32:#{f}"] }
 
   # A game that wraps Win32API.new itself with `alias_method :x, :new` in
   # its singleton class (Pokemon Insurgence 2.0.3's Platform layer) aliases
