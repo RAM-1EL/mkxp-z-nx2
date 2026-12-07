@@ -4174,8 +4174,13 @@ static inline void blendText(SDL_Surface *txtSrf, const SDL_Rect &inRect, const 
 #else
     const size_t txtSrfBytesPerPixel = txtSrf->format->BytesPerPixel;
     const size_t outSrfBytesPerPixel = outSrf->format->BytesPerPixel;
-    const size_t txtSrfPitch = (size_t)4 * (size_t)txtSrf->pitch;
-    const size_t outSrfPitch = (size_t)4 * (size_t)outSrf->pitch;
+    /* pitch is already in bytes: 4 * pitch wrote every row of the outlined
+     * text four times too far, past the outline surface, corrupting memory
+     * (upstream bug, libretro branch; RGSS3 outlines text by default:
+     * Pocket Mirror crashed at random, once with a 2-argument method
+     * reported as taking 0). */
+    const size_t txtSrfPitch = (size_t)txtSrf->pitch;
+    const size_t outSrfPitch = (size_t)outSrf->pitch;
     const size_t txtSrfRshift = txtSrf->format->Rshift;
     const size_t txtSrfGshift = txtSrf->format->Gshift;
     const size_t txtSrfBshift = txtSrf->format->Bshift;
@@ -4622,7 +4627,7 @@ static SDL_Surface *nxMakeOutline(SDL_Surface *txt, const SDL_Color &c, const SD
     static bool logged;
     if (!logged) {
         logged = true;
-        Debug() << "[nx] text outline drawn by mkxp-z (not SDL_ttf's)";
+        Debug() << "[nx] text outline drawn by mkxp-z (SDL_ttf failed:" << SDL_GetError() << ")";
     }
     if (!txt || o <= 0 || txt->format->BytesPerPixel != 4)
         return nullptr;
@@ -4904,17 +4909,6 @@ void Bitmap::drawText(Exception &exception, const IntRect &rect, const char *str
     if (scaledOutlineSize)
     {
         SDL_Surface *outline;
-#if defined(__SWITCH__) && !defined(MKXPZ_RETRO)
-        /* SDL_ttf's stroked rendering (TTF_SetFontOutline) is not used on
-         * the Switch: it returned NULL without an error of its own on one
-         * launch of Pocket Mirror (the first RGSS3 game run, whose text is
-         * outlined by default) and on the next the game crashed natively
-         * on its first outlined message. The outline is made here from the
-         * rendered text: each pixel takes the strongest coverage within
-         * scaledOutlineSize, in the outline colour, on a surface
-         * 2 * scaledOutlineSize larger, as SDL_ttf's. */
-        outline = nxMakeOutline(txtSurf, c, co, scaledOutlineSize);
-#else
 #ifdef MKXPZ_RETRO
         FT_Face sdlOutline;
 #else
@@ -4938,6 +4932,15 @@ void Bitmap::drawText(Exception &exception, const IntRect &rect, const char *str
         else
             outline = TTF_RenderUTF8_Blended(sdlOutline, str, co);
         
+#ifdef __SWITCH__
+        /* Should SDL_ttf's stroked rendering fail (it returned NULL once,
+         * while blendText below was still corrupting memory), the outline
+         * is made from the rendered text: each pixel takes the strongest
+         * coverage within scaledOutlineSize, in the outline colour, on a
+         * surface 2 * scaledOutlineSize larger, as SDL_ttf's. */
+        if (!outline)
+            outline = nxMakeOutline(txtSurf, c, co, scaledOutlineSize);
+#endif
         if (!outline) {
             SDL_FreeSurface(txtSurf);
             throw Exception(Exception::SDLError, "Error creating text outline: %s",
@@ -4946,13 +4949,6 @@ void Bitmap::drawText(Exception &exception, const IntRect &rect, const char *str
         
         p->ensureFormat(outline, SDL_PIXELFORMAT_ABGR8888);
 #endif // MKXPZ_RETRO
-#endif // __SWITCH__ && !MKXPZ_RETRO
-#if defined(__SWITCH__) && !defined(MKXPZ_RETRO)
-        if (!outline) {
-            SDL_FreeSurface(txtSurf);
-            throw Exception(Exception::SDLError, "Error creating text outline");
-        }
-#endif
 
         // Enterbrain's runtime crops the top row and left column of the text
         // when blitting it onto the outline. We allow the user to optionally
