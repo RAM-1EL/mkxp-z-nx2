@@ -76,8 +76,13 @@ module NXTrace
       orig = "nx_trace_#{m}"
       next if sc.method_defined?(orig)
       sc.send(:alias_method, orig, m)
+      last = nil
       sc.send(:define_method, m) do |*a, &b|
-        NXTrace.log("#{label}.#{m}(#{NXTrace.args(a)})")
+        # A setter called again with the same value (Pokemon Empyrean sets
+        # Graphics.frame_rate on every frame) is logged once.
+        line = "#{label}.#{m}(#{NXTrace.args(a)})"
+        NXTrace.log(line) unless m.to_s.end_with?("=") && line == last
+        last = line
         t = NXTrace.now
         r = send(orig, *a, &b)
         NXTrace.took("#{label}.#{m}", t, 20)
