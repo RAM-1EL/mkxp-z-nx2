@@ -411,6 +411,31 @@ void Config::read(int argc, char *argv[], int forceRgssVersion) {
     SET_OPT(fontHinting, integer);
     SET_OPT(fontHeightReporting, integer);
     SET_OPT(fontOutlineCrop, boolean);
+#ifdef __SWITCH__
+    {
+        /* "fontLegacySizing": true/false in the game's mkxp.json; when absent,
+         * on for games made for the Reborn team's mkxp-z 2.4.2 fork, which
+         * the extra "d"/"e"/"f" binding names give away. */
+        auto &base = baseConf.as_object(failure);
+        failure = false;
+        json::value &legacy = base["fontLegacySizing"];
+        json::value &bn = base["bindingNames"];
+        if (legacy.is_boolean()) {
+            fontLegacySizing = legacy.as_boolean(failure);
+        } else {
+            fontLegacySizing = false;
+            if (bn.is_object()) {
+                auto &names = bn.as_object(failure);
+                for (const char *k : { "d", "e", "f" })
+                    if (names.count(k) && names[k].is_string())
+                        fontLegacySizing = true;
+            }
+        }
+        failure = false;
+        if (fontLegacySizing)
+            Debug() << "[nx] legacy font sizing (size * 0.9, mkxp-z 2.4.2)";
+    }
+#endif
     fillStringVec(opts["rubyLoadpath"], rubyLoadpaths);
     
     auto &bnames = opts["bindingNames"].as_object(failure);

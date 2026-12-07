@@ -184,6 +184,11 @@ struct Config {
     OverridableConfigOption<int> fontHinting;
     OverridableConfigOption<int> fontHeightReporting;
     OverridableConfigOption<bool> fontOutlineCrop;
+#ifdef __SWITCH__
+    /* Old mkxp-z font sizing (ppem = size * 0.9) instead of the RGSS-accurate
+     * one; games tuned on mkxp-z <= 2.4.2 (Pokemon Reborn) expect it. */
+    bool fontLegacySizing;
+#endif
     
     std::vector<std::string> rubyLoadpaths;
 

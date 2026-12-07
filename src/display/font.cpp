@@ -858,6 +858,14 @@ SharedFontState::getFont(Exception &exception, std::string family,
 		/* This is should always be true, but we may as well check... */
 		if (FT_IS_SCALABLE( face ))
 		{
+#ifdef __SWITCH__
+			if (ppem == 0 && shState->config().fontLegacySizing)
+			{
+				/* mkxp-z <= 2.4.2: TTF_OpenFont(size * 0.9) */
+				ppem = std::max<int>((int)(size * 0.9f) * p->fontScale, 1);
+				ppemMult = std::max<int>(ppem * hiresMult, 1);
+			}
+#endif
 			if (ppem == 0)
 			{
 				Font_Container c = { 0 };
