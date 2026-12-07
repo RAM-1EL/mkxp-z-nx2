@@ -45,8 +45,16 @@ module NXCompat
   # through getbyte, which IO answers with "uninitialized stream": its
   # translations, among others, failed to load. getbyte reads from the
   # string, through the game's own read.
+  # Ruby 3's Marshal.load reads a port with getbyte and read (Ruby 1.8:
+  # getc): Essentials v18's StringInput, not an IO, had no getbyte, so
+  # Marshal.load refused it ("instance of IO needed") and Project Revival
+  # ran without Data/messages.dat (Pokemon, move and map names...).
   def self.fix_string_input(mod)
-    return unless mod <= ::IO && mod.instance_method(:getbyte).owner == ::IO
+    if mod <= ::IO
+      return unless mod.instance_method(:getbyte).owner == ::IO
+    elsif mod.method_defined?(:getbyte)
+      return
+    end
     mod.send(:define_method, :getbyte) do
       c = read(1)
       c.nil? || c.empty? ? nil : c.getbyte(0)
@@ -145,6 +153,40 @@ module NXCompat
     def update
       self.text = "" if (NX2.kbd_take_reset rescue false)
       super
+      nx_win32_keyboard if active
+    end
+
+    def dispose
+      SET_TEXT_INPUT.call(false) if @nx_drive
+      super
+    end
+
+    SET_TEXT_INPUT = ::Input.method(:text_input=)
+    TEXT_INPUT = ::Input.method(:text_input)
+    GETS = ::Input.method(:gets)
+
+    # Essentials up to v18 types from the Windows keyboard (ToUnicode) and
+    # never asks for text input: the Switch keyboard never opened (Project
+    # Revival's name). The field opens it itself, then types its text in;
+    # mkxp-z then presses Enter (Escape when cancelled), as for v19+.
+    def nx_win32_keyboard
+      if @nx_drive.nil?
+        @nx_drive = !(TEXT_INPUT.call rescue true)
+        NXCompat.log("text entry: Switch keyboard opened for the game") if @nx_drive
+      end
+      return unless @nx_drive
+      SET_TEXT_INPUT.call(true)
+      reset = (NX2.kbd_take_reset rescue false)
+      loop do
+        c = GETS.call
+        break if c.nil? || c.empty?
+        if reset
+          self.text = ""
+          reset = false
+        end
+        insert(c)
+      end
+      self.text = "" if reset
     end
   end
 
@@ -1482,6 +1524,10 @@ module NXWin32
     "user32:getforegroundwindow" => ->(*) { 1 },
     "user32:getwindowthreadprocessid" => ->(*) { 1 },
     "kernel32:getcurrentthreadid" => ->(*) { 1 },
+    # Essentials' pbBatteryLow?, on every frame of the map: through
+    # win32_wrap.rb, each call wrote a line to mkxp-err.log on the SD card.
+    # 0: no power status, the game sees no low battery.
+    "kernel32:getsystempowerstatus" => ->(*) { 0 },
   }
   @simulated = {}
   def self.simulated = @simulated
