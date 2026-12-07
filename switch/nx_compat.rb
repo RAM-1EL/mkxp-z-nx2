@@ -226,6 +226,17 @@ module NXCompat
     mod.send(:private, :update_passable_tiles)
   end
 
+  # Graphics.delta (time since the last frame) was in microseconds up to
+  # mkxp-z 2.3, in seconds since 2.4 (this build). Essentials v20.x, made for
+  # 2.3, defines Graphics.delta_s as delta / 1_000_000: a million times too
+  # small here, so every timed loop (battle intro flashes, weather, play
+  # time...) never ended (Radiant Topaz: battle music over the overworld,
+  # the intro's 0.4 s flash waiting forever). delta_s means seconds: it
+  # returns Graphics.delta as it is.
+  def self.fix_delta_s(mod)
+    mod.define_singleton_method(:delta_s) { ::Graphics.delta.to_f }
+  end
+
   # Pokemon Reborn writes its battle log (AI scoring, ~20 lines per enemy
   # move choice) with one File.open per line, after File.exist? checks on
   # the folder and file: ~7 ms each on the SD card, a 0.3 s stall per turn.
@@ -247,6 +258,7 @@ module NXCompat
     ["Encryption", :xor] => ->(mod) { fix_xor(mod) },
     ["MapFactoryHelper", :getMapDims] => ->(mod) { fix_map_dims(mod) },
     ["Updater", :shouldUseBuiltInUpdater?] => ->(mod) { fix_updater(mod) },
+    ["Graphics", :delta_s] => ->(mod) { fix_delta_s(mod) },
     ["PBDebug", :log] => ->(mod) { fix_debug_log(mod, :log) },
     ["PBDebug", :dump] => ->(mod) { fix_debug_log(mod, :dump) },
   }
