@@ -451,6 +451,20 @@ struct Movie
         if (baseTicks == (uint64_t)-1) {
             baseTicks = movieTicks();
         }
+#ifdef __SWITCH__
+        /* Frames shown and skipped, and time spent drawing them, in
+         * mkxp-err.log when the movie ends (choppy movies: Pocket Mirror). */
+        uint64_t nxT0 = movieTicks(), nxDrawMs = 0, nxMaxDraw = 0;
+        unsigned nxShown = 0, nxSkipped = 0, nxIdle = 0;
+        struct NxMovieLog {
+            uint64_t &t0, &draw, &maxDraw; unsigned &shown, &skipped, &idle;
+            ~NxMovieLog() {
+                Debug() << "[nx] movie:" << shown << "frames shown," << skipped << "skipped,"
+                        << idle << "waits;" << (unsigned)(movieTicks() - t0) << "ms, drawing"
+                        << (unsigned)(shown ? draw / shown : 0) << "ms a frame (max" << (unsigned)maxDraw << ")";
+            }
+        } nxLog = { nxT0, nxDrawMs, nxMaxDraw, nxShown, nxSkipped, nxIdle };
+#endif
 
         while (THEORAPLAY_isDecoding(decoder)) {
             // Check for reset/shutdown input
@@ -499,6 +513,9 @@ struct Movie
                     const THEORAPLAY_VideoFrame *last = video;
                     while ((video = THEORAPLAY_getVideo(decoder)) != NULL)
                     {
+#ifdef __SWITCH__
+                        nxSkipped++;
+#endif
                         THEORAPLAY_freeVideo(last);
                         last = video;
                         if (now < video->playms + BUFFER_LEN_MS)
@@ -512,6 +529,9 @@ struct Movie
                 }
 
                 // Got a video frame, now draw it
+#ifdef __SWITCH__
+                uint64_t nxD0 = movieTicks();
+#endif
                 {
                     // Ignore errors
                     Exception e;
@@ -522,6 +542,15 @@ struct Movie
                     Exception e;
                     shState->graphics().update(e, false);
                 }
+#ifdef __SWITCH__
+                {
+                    uint64_t d = movieTicks() - nxD0;
+                    nxDrawMs += d;
+                    if (d > nxMaxDraw)
+                        nxMaxDraw = d;
+                    nxShown++;
+                }
+#endif
                 {
                     AudioMutexGuard guard(audioMutex);
                     currentTicks = video->playms;
@@ -534,7 +563,15 @@ struct Movie
             } else {
 #ifndef MKXPZ_RETRO
                 // Next video frame not yet ready, let the CPU breathe
+#ifdef __SWITCH__
+                /* 1 ms, not 10: a 60 fps movie has 16.7 ms a frame, and
+                 * drawing one already waits for the screen; 10 ms naps on
+                 * top of that could miss the next frame (choppy movies). */
+                nxIdle++;
+                movieSleep(1);
+#else
                 movieSleep(VIDEO_DELAY);
+#endif
 #endif // MKXPZ_RETRO
             }
             
