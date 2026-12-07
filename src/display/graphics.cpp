@@ -195,6 +195,9 @@ struct Movie
     // Variables used by streamMovieAudioProc
     ALint streamMovieAudioState;
     ALint procBufs;
+#ifdef __SWITCH__
+    unsigned nxAudioStarts = 0, nxAudioDropped = 0;
+#endif
     volatile AudioQueue *audioPacketAndOffset;
     int channels;
     int sampleRate;
@@ -379,6 +382,9 @@ struct Movie
 
                     // Skip packets to catch up
                     if (currentTicks >= audioPacketAndOffset->audio->playms + BUFFER_LEN_MS) {
+#ifdef __SWITCH__
+                        ++nxAudioDropped;
+#endif
                         audioQueueHead = audioPacketAndOffset->next;
                         THEORAPLAY_freeAudio(audioPacketAndOffset->audio);
                         free((void *) audioPacketAndOffset);
@@ -432,7 +438,19 @@ struct Movie
                 (MOVIE_AUDIO_BUFFER_SIZE - remainingSamples) * sizeof(ALshort), sampleRate);
             alSourceQueueBuffers(audioSource, 1, &alBuffers[procBufs]);     
             alGetSourcei(audioSource, AL_SOURCE_STATE, &streamMovieAudioState);
+#ifdef __SWITCH__
+            /* Starts (or restarts, after running dry) only once every buffer
+             * is filled, or the decoder is done: started on one small buffer,
+             * the source ran dry at once and stuttered (Pocket Mirror's
+             * "Astral Shift" intro, played while the game still loads). */
+            if (streamMovieAudioState != AL_PLAYING &&
+                (procBufs == 0 || !THEORAPLAY_isDecoding(decoder))) {
+                ++nxAudioStarts;
+                alSourcePlay(audioSource);
+            }
+#else
             if(streamMovieAudioState != AL_PLAYING) alSourcePlay(audioSource);
+#endif
         }
 
         return true;
@@ -440,6 +458,10 @@ struct Movie
 
     void streamMovieAudio() {
         while(streamMovieAudioProc());
+#ifdef __SWITCH__
+        /* More than one start: the sound ran dry and restarted. */
+        Debug() << "[nx] movie sound:" << nxAudioStarts << "starts," << nxAudioDropped << "late packets dropped";
+#endif
     }
     
     bool startAudio(float volume)
