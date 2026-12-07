@@ -131,6 +131,7 @@ module NXCompat
     ["Object", :map_alt_sprite_letters_for_pokemon] => ->(mod) { fix_alt_sprites(mod) },
     ["Object", :update_passable_tiles] => ->(mod) { fix_passable_tiles(mod) },
     ["Object", :get_raw_keystates] => ->(mod) { fix_raw_keystates(mod) },
+    ["Object", :common_keystate] => ->(mod) { fix_mouse_keystate(mod) },
     ["Array", :first] => ->(mod) { fix_array_ends(mod, :first) },
     ["Array", :last] => ->(mod) { fix_array_ends(mod, :last) },
     ["String", :getbyte] => ->(mod) { fix_string(mod, :getbyte) },
@@ -294,6 +295,28 @@ module NXCompat
       NXPadKeys.merge(orig.bind(self).call(*a))
     end
     mod.send(:private, :get_raw_keystates)
+  end
+
+  # win32_wrap.rb answers GetAsyncKeyState(VK_LBUTTON/RBUTTON/MBUTTON) with
+  # Input.press?(Input::MOUSELEFT...): a game whose own Input.press? reads
+  # GetAsyncKeyState (Pokemon Empyrean's PSystem_Controls) went round in
+  # circles and stopped on its half-updated key table ("undefined method `>'
+  # for nil"). Mouse buttons are read from mkxp-z's own Input, kept here
+  # before the game's scripts replace it.
+  NATIVE_INPUT_PRESS = (::Input.method(:press?) rescue nil)
+  MOUSE_VKEYS = { 1 => :MOUSELEFT, 2 => :MOUSERIGHT, 4 => :MOUSEMIDDLE }
+    .to_h { |vk, n| [vk, (::Input.const_get(n) rescue nil)] }
+
+  def self.fix_mouse_keystate(mod)
+    orig = mod.instance_method(:common_keystate)
+    mod.send(:define_method, :common_keystate) do |vkey, *a|
+      if MOUSE_VKEYS.key?(vkey)
+        c = MOUSE_VKEYS[vkey]
+        next (c && NATIVE_INPUT_PRESS && NATIVE_INPUT_PRESS.call(c)) ? 1 : 0
+      end
+      orig.bind(self).call(vkey, *a)
+    end
+    mod.send(:private, :common_keystate)
   end
 
   # Graphics.delta (time since the last frame) was in microseconds up to
