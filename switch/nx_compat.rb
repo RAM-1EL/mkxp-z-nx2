@@ -332,7 +332,23 @@ module NXCompat
     ["PBDebug", :log] => ->(mod) { fix_debug_log(mod, :log) },
     ["PBDebug", :dump] => ->(mod) { fix_debug_log(mod, :dump) },
     ["Graphics", :play_movie] => ->(mod) { fix_movie_player(mod) },
+    ["Graphics", :snap_to_bitmap] => ->(mod) { fix_snap_to_bitmap(mod) },
   }
+
+  # Old Essentials (XP, whose RGSS had no screenshot) define
+  # Graphics.snap_to_bitmap themselves: a Windows capture through
+  # rubyscreen.dll and a BMP in %TEMP%, or a stub answering nil. Here that is
+  # always nil, and mkxp-z gives XP games the VX-era sprite effects
+  # (wave_amp, radial_blur) these games test for before taking a screenshot:
+  # Pokemon Zeta's battle intro picked such an effect one time in 15 and
+  # crashed on nil.dispose. mkxp-z's own screenshot is put back.
+  NATIVE_SNAP = (::Graphics.method(:snap_to_bitmap) rescue nil)
+
+  def self.fix_snap_to_bitmap(mod)
+    raise "VX Ace game: its own snap_to_bitmap is kept" unless rgss < 3
+    raise "no native snap_to_bitmap" unless NATIVE_SNAP
+    mod.define_singleton_method(:snap_to_bitmap) { |*_a| NATIVE_SNAP.call }
+  end
 
   # Video players written for Windows (Zeus Video Player in Pokemon Empyrean:
   # Graphics.play_movie through MCI) wait in a GetMessage loop for a window
