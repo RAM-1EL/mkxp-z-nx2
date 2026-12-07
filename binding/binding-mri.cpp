@@ -1596,12 +1596,18 @@ static void mriBindingExecute() {
     nx_mark("binding init done, running scripts");
     /* With trace = on (config.ini): each script Ruby compiles (the game's
      * eval'd files included) goes to mkxp-err.log, to place native crashes;
-     * YJIT's state with it. */
+     * YJIT's state with it. Once per path: Essentials evals event scripts
+     * from one line (Project Revival: 1,280 "eval at 051:Interpreter:197"
+     * lines in 2 minutes, each a write to the SD card). */
     if (nx2_options()->trace) {
     rb_eval_string(
+        "$nx_tp_seen = {}\n"
         "$nx_tp_compiled = TracePoint.new(:script_compiled) { |tp|\n"
         "  begin\n"
-        "    $stderr.write(\"[nx] compiled #{tp.instruction_sequence.path} (yjit #{defined?(RubyVM::YJIT) && RubyVM::YJIT.enabled? ? 'on' : 'off'})\\n\")\n"
+        "    path = tp.instruction_sequence.path\n"
+        "    next if $nx_tp_seen[path]\n"
+        "    $nx_tp_seen[path] = true if $nx_tp_seen.size < 4096\n"
+        "    $stderr.write(\"[nx] compiled #{path} (yjit #{defined?(RubyVM::YJIT) && RubyVM::YJIT.enabled? ? 'on' : 'off'})\\n\")\n"
         "  rescue Exception\n"
         "  end\n"
         "}\n"
