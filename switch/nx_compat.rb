@@ -61,15 +61,23 @@ module NXCompat
   # inside the class (constants as before), and run on the event.
   SCRIPT_SWITCHES = {}
 
+  # Switch names: $data_system in standard Essentials, $cache.RXsystem in
+  # Pokemon Reborn (which never sets $data_system).
+  def self.switch_name(id)
+    sys = $data_system
+    sys = ($cache.RXsystem rescue nil) if sys.nil? && defined?($cache) && $cache
+    (sys.switches[id] rescue nil)
+  end
+
   def self.fix_script_switches(mod)
     @n += 1
     orig = :"nx_compat_switchIsOn_#{@n}"
     mod.send(:alias_method, orig, :switchIsOn?)
     mod.send(:define_method, :switchIsOn?) do |id|
-      name = ($data_system.switches[id] rescue nil)
+      name = NXCompat.switch_name(id)
       return send(orig, id) unless name.is_a?(String) && name.start_with?("s:")
       code = name[2..]
-      fn = SCRIPT_SWITCHES[code] ||= mod.class_eval("lambda { #{code}\n}", "(switch #{id})")
+      fn = SCRIPT_SWITCHES[[mod, code]] ||= mod.class_eval("lambda { #{code}\n}", "(switch #{id})")
       instance_exec(&fn)
     end
   end
@@ -109,6 +117,7 @@ module NXCompat
     ["StringInput", :getc] => method(:fix_getc),
     ["StringInput", :read] => ->(mod) { fix_string_input(mod) },
     ["Game_Event", :switchIsOn?] => ->(mod) { fix_script_switches(mod) },
+    ["Game_CommonEvent", :switchIsOn?] => ->(mod) { fix_script_switches(mod) },
     ["Game_System", :hm7=] => ->(mod) { fix_hm7(mod) },
     ["Window_TextEntry_Keyboard", :update] => ->(mod) { fix_text_entry(mod) },
     ["Object", :map_alt_sprite_letters_for_pokemon] => ->(mod) { fix_alt_sprites(mod) },
