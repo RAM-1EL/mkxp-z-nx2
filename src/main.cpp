@@ -581,7 +581,8 @@ int main(int argc, char *argv[]) {
         /* Scaling of the game frame, config.ini's scaling: sharp (default:
          * integer upscale with sharp pixels, then bilinear for the last
          * step, as the libretro build's sharp filter), linear, nearest,
-         * bicubic or lanczos. */
+         * bicubic, lanczos or integer (whole-number upscale only, sharp
+         * pixels and text, black borders: 544x416 shows at 1088x832). */
         char mode[32];
         snprintf(mode, sizeof(mode), "%s", nx2_options()->scaling);
         conf.integerScaling.active = false;
@@ -594,6 +595,10 @@ int main(int argc, char *argv[]) {
             conf.smoothScaling = 2;
         } else if (!strcmp(mode, "lanczos")) {
             conf.smoothScaling = 3;
+        } else if (!strcmp(mode, "integer")) {
+            conf.smoothScaling = 0;
+            conf.integerScaling.active = true;
+            conf.integerScaling.lastMileScaling = false;
         } else {
             strcpy(mode, "sharp");
             conf.smoothScaling = 1;

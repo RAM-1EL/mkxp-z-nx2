@@ -23,7 +23,7 @@ extern "C" {
 #define NX2_CONFIG NX2_ROOT "/config.ini"
 
 typedef struct {
-	char scaling[16]; /* sharp | linear | nearest | bicubic | lanczos */
+	char scaling[16]; /* sharp | linear | nearest | bicubic | lanczos | integer */
 	int yjit;         /* 1: on */
 	int trace;        /* 1: nx_trace.rb and the compiled-scripts log */
 	char menu[16];    /* button opening the key menu ("MINUS"), "" for none */
