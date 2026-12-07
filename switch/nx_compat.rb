@@ -1649,6 +1649,13 @@ module NXWin32
     "user32:getforegroundwindow" => ->(*) { 1 },
     "user32:getwindowthreadprocessid" => ->(*) { 1 },
     "kernel32:getcurrentthreadid" => ->(*) { 1 },
+    # Essentials' pbFindRgssWindow (Pokemon Empyrean, SetWindowText during
+    # pbCompileAllData) raised "Can't find RGSS player window" at startup:
+    # the game window is found once (handle 1, thread 1), then no other.
+    "user32:findwindowex" => ->(_parent = 0, after = 0, cls = nil, *) {
+      after.to_i == 0 && cls.to_s.start_with?("RGSS Player") ? 1 : 0
+    },
+    "user32:findwindow" => ->(cls = nil, *) { cls.to_s.start_with?("RGSS Player") ? 1 : 0 },
     # Essentials' pbBatteryLow?, on every frame of the map: through
     # win32_wrap.rb, each call wrote a line to mkxp-err.log on the SD card.
     # 0: no power status, the game sees no low battery.
@@ -1666,6 +1673,7 @@ module NXWin32
     FAKE["#{dll}:xinputgetstate"] = ->(pad = 0, buf = nil, *) { NXPad.get_state(pad, buf) }
     FAKE["#{dll}:xinputsetstate"] = ->(*) { 0 }
   end
+  %w[findwindowex findwindow].each { |f| FAKE["user32:#{f}a"] = FAKE["user32:#{f}"] }
 
   # A game that wraps Win32API.new itself with `alias_method :x, :new` in
   # its singleton class (Pokemon Insurgence 2.0.3's Platform layer) aliases
