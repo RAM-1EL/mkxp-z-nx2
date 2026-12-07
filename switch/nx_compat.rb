@@ -122,6 +122,7 @@ module NXCompat
     ["Window_TextEntry_Keyboard", :update] => ->(mod) { fix_text_entry(mod) },
     ["Object", :map_alt_sprite_letters_for_pokemon] => ->(mod) { fix_alt_sprites(mod) },
     ["Object", :update_passable_tiles] => ->(mod) { fix_passable_tiles(mod) },
+    ["Object", :get_raw_keystates] => ->(mod) { fix_raw_keystates(mod) },
     ["String", :getbyte] => ->(mod) { fix_string(mod, :getbyte) },
     ["String", :setbyte] => ->(mod) { fix_string(mod, :setbyte) },
     ["String", :bytesize] => ->(mod) { fix_string(mod, :bytesize) },
@@ -224,6 +225,16 @@ module NXCompat
       orig.bind(self).call(*a)
     end
     mod.send(:private, :update_passable_tiles)
+  end
+
+  # win32_wrap.rb answers GetAsyncKeyState / GetKeyState from the keyboard
+  # alone: the Switch buttons are added here (NXPadKeys).
+  def self.fix_raw_keystates(mod)
+    orig = mod.instance_method(:get_raw_keystates)
+    mod.send(:define_method, :get_raw_keystates) do |*a|
+      NXPadKeys.merge(orig.bind(self).call(*a))
+    end
+    mod.send(:private, :get_raw_keystates)
   end
 
   # Graphics.delta (time since the last frame) was in microseconds up to
@@ -1377,13 +1388,13 @@ end
 # triggers, + / - as Start / Back. mkxp-z's native Input.update, which
 # such games no longer call, runs once per frame from here.
 module NXPad
-  UPDATE = ::Input.method(:update)
   # SDL controller button index => XInput wButtons bit
   BITS = { 0 => 0x1000, 1 => 0x2000, 2 => 0x4000, 3 => 0x8000, 4 => 0x0020,
            6 => 0x0010, 7 => 0x0040, 8 => 0x0080, 9 => 0x0100, 10 => 0x0200,
            11 => 0x0001, 12 => 0x0002, 13 => 0x0004, 14 => 0x0008 }
-  @frame = nil
   @packet = 0
+  @used = false
+  def self.used? = @used
 
   def self.axis(v)
     [[(v * 32767).round, 32767].min, -32768].max
@@ -1391,11 +1402,8 @@ module NXPad
 
   def self.get_state(pad, buf)
     return 1167 unless pad.to_i == 0 # ERROR_DEVICE_NOT_CONNECTED
-    f = (Graphics.frame_count rescue nil)
-    if f != @frame
-      @frame = f
-      UPDATE.call
-    end
+    @used = true
+    NXPadKeys.refresh
     c = ::Input::Controller
     return 1167 unless c.connected?
     states = c.raw_button_states
@@ -1413,11 +1421,70 @@ module NXPad
   end
 end
 
+# Keyboard keys for the Switch buttons, for games that read the keyboard
+# through Win32API (GetAsyncKeyState, GetKeyState): Essentials v16-v18
+# replaces RPG Maker's Input with its own key reads (Project Revival), so
+# neither the buttons nor mkxp-z's Input.update reached it. Each of
+# mkxp-z's Input buttons, as the Switch bindings set them, presses one key
+# that Essentials binds to the same button: confirm on Enter, cancel on
+# Esc, A on Z, L / R on Page Up / Down. Keys that type nothing in text
+# entry. The game's own Input.update no longer runs mkxp-z's: it runs
+# once per frame from here.
+module NXPadKeys
+  UPDATE = ::Input.method(:update)
+  PRESS = ::Input.method(:press?)
+  KEYS = [[::Input::DOWN, :DOWN], [::Input::LEFT, :LEFT], [::Input::RIGHT, :RIGHT],
+          [::Input::UP, :UP], [::Input::C, :RETURN], [::Input::B, :ESCAPE],
+          [::Input::A, :Z], [::Input::L, :PAGEUP], [::Input::R, :PAGEDOWN],
+          [::Input::F5, :F5]]
+  @frame = nil
+  @cframe = nil
+  @src = nil
+  @out = nil
+
+  # mkxp-z's Input.update, once per frame, when the game's replaced it.
+  # True when it ran now.
+  def self.refresh
+    return false if ::Input.method(:update) == UPDATE
+    f = (Graphics.frame_count rescue nil)
+    return false if f == @frame
+    @frame = f
+    UPDATE.call
+    true
+  end
+
+  def self.merge(states)
+    # A game that reads the pad through XInput (Uranium) has it there.
+    return states if !states.is_a?(Array) || NXPad.used?
+    $win32KeyStates = states = ::Input.raw_key_states if refresh
+    f = (Graphics.frame_count rescue nil)
+    return @out if states.equal?(@src) && f == @cframe
+    out = states
+    KEYS.each do |btn, key|
+      next unless PRESS.call(btn)
+      out = out.dup if out.equal?(states)
+      out[Scancodes::SDL[key]] = true
+    end
+    @src, @out, @cframe = states, out, f
+    out
+  rescue StandardError
+    states
+  end
+end
+
 module NXWin32
   FAKE = {
     "rgss linker:rgsslinker_initialize" => ->(*) { 1 },
     "rgss fmodex:init_fmodex" => ->(*) { NXFmod.install; 0 },
+    # Essentials v16-v18 reads keys only while its window is in front and
+    # belongs to its thread (pbSameThread): one window, one thread here.
+    # GetForegroundWindow answered 0 and no key worked (Project Revival).
+    "user32:getforegroundwindow" => ->(*) { 1 },
+    "user32:getwindowthreadprocessid" => ->(*) { 1 },
+    "kernel32:getcurrentthreadid" => ->(*) { 1 },
   }
+  @simulated = {}
+  def self.simulated = @simulated
   %w[xinput1_3 xinput1_4 xinput9_1_0].each do |dll|
     FAKE["#{dll}:xinputgetstate"] = ->(pad = 0, buf = nil, *) { NXPad.get_state(pad, buf) }
     FAKE["#{dll}:xinputsetstate"] = ->(*) { 0 }
@@ -1435,7 +1502,8 @@ module NXWin32
     return CLASS_NEW.bind_call(self, dll, func, *rest, &blk) if Thread.current[:nx_win32_new]
     key = "#{File.basename(dll.to_s).sub(/\.dll\z/i, "")}:#{func}".downcase
     if (f = FAKE[key])
-      NXCompat.log("Win32API #{dll}:#{func} simulated")
+      NXCompat.log("Win32API #{dll}:#{func} simulated") unless NXWin32.simulated[key]
+      NXWin32.simulated[key] = true
       return NXFakeWin32.new(f)
     end
     begin
