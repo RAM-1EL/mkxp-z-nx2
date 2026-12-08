@@ -25,6 +25,7 @@
 #include <unistd.h>
 #include <physfs.h>
 #include <strings.h>
+#include <time.h>
 
 #include "nx_gamefs.h"
 
@@ -37,7 +38,43 @@ typedef struct {
 	int fd;          /* or written in the overlay */
 	char *mem;       /* or the whole file in memory, see to_mem() */
 	size_t len, pos;
+	char *wbuf;      /* writes to fd kept back, see wb_flush() */
+	size_t wlen, wbytes, wcalls;
+	double wms;
 } gfile;
+
+/* Writes to the SD card in Ruby's 8 KB pieces cost a few ms each (the file
+ * grows at every piece): an Essentials save (Marshal.dump into
+ * File.open("Game.rxdata", "wb")) took 450 ms. Writes are kept in a 1 MB
+ * buffer per file and sent in one piece when it is full, and before any
+ * read, seek, fstat or close of that file. */
+#define WBUF_CAP (1u << 20)
+
+static double now_ms(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+}
+
+static int wb_flush(gfile *f)
+{
+	size_t off = 0;
+	while (off < f->wlen) {
+		double t = now_ms();
+		ssize_t n = write(f->fd, f->wbuf + off, f->wlen - off);
+		f->wms += now_ms() - t;
+		f->wcalls++;
+		if (n <= 0) {
+			/* drop what could not be written: the caller gets the error */
+			f->wlen = 0;
+			return -1;
+		}
+		off += (size_t)n;
+	}
+	f->wlen = 0;
+	return 0;
+}
 
 /* PhysFS seeks back in a compressed zip entry by inflating it again from
  * its start, and games seek back a lot: Essentials' readItemList and
@@ -446,6 +483,9 @@ static int g_open(struct _reent *r, void *fs, const char *path, int flags, int m
 	f->fd = -1;
 	f->mem = NULL;
 	f->len = f->pos = 0;
+	f->wbuf = NULL;
+	f->wlen = f->wbytes = f->wcalls = 0;
+	f->wms = 0;
 	if (norm(path, p, sizeof(p))) {
 		r->_errno = ENAMETOOLONG;
 		return -1;
@@ -506,9 +546,24 @@ static int g_close(struct _reent *r, void *fs)
 		f->mem = NULL;
 	} else if (f->pf)
 		PHYSFS_close(f->pf);
-	else if (f->fd >= 0 && close(f->fd) != 0) {
-		r->_errno = errno;
-		return -1;
+	else if (f->fd >= 0) {
+		int err = 0;
+		if (f->wlen && wb_flush(f) != 0)
+			err = errno ? errno : EIO;
+		free(f->wbuf);
+		f->wbuf = NULL;
+		double t = now_ms();
+		if (close(f->fd) != 0 && !err)
+			err = errno;
+		f->wms += now_ms() - t;
+		if (f->wbytes && f->wms >= 20)
+			fprintf(stderr, "[nx] game:// wrote %zu bytes in %zu SD writes, %.0f ms\n", f->wbytes, f->wcalls,
+			        f->wms);
+		f->fd = -1;
+		if (err) {
+			r->_errno = err;
+			return -1;
+		}
 	}
 	return 0;
 }
@@ -532,6 +587,10 @@ static ssize_t g_read(struct _reent *r, void *fs, char *ptr, size_t len)
 		}
 		return (ssize_t)n;
 	}
+	if (f->wlen && wb_flush(f) != 0) {
+		r->_errno = errno ? errno : EIO;
+		return -1;
+	}
 	ssize_t n = read(f->fd, ptr, len);
 	if (n < 0)
 		r->_errno = errno;
@@ -545,7 +604,26 @@ static ssize_t g_write(struct _reent *r, void *fs, const char *ptr, size_t len)
 		r->_errno = EBADF;
 		return -1;
 	}
+	f->wbytes += len;
+	if (!f->wbuf && len < WBUF_CAP)
+		f->wbuf = malloc(WBUF_CAP);
+	if (f->wbuf && len < WBUF_CAP) {
+		if (f->wlen + len > WBUF_CAP && wb_flush(f) != 0) {
+			r->_errno = errno ? errno : EIO;
+			return -1;
+		}
+		memcpy(f->wbuf + f->wlen, ptr, len);
+		f->wlen += len;
+		return (ssize_t)len;
+	}
+	if (f->wlen && wb_flush(f) != 0) {
+		r->_errno = errno ? errno : EIO;
+		return -1;
+	}
+	double t = now_ms();
 	ssize_t n = write(f->fd, ptr, len);
+	f->wms += now_ms() - t;
+	f->wcalls++;
 	if (n < 0)
 		r->_errno = errno;
 	return n;
@@ -582,6 +660,10 @@ static off_t g_seek(struct _reent *r, void *fs, off_t pos, int dir)
 		}
 		return (off_t)to;
 	}
+	if (f->wlen && wb_flush(f) != 0) {
+		r->_errno = errno ? errno : EIO;
+		return -1;
+	}
 	off_t o = lseek(f->fd, pos, dir);
 	if (o < 0)
 		r->_errno = errno;
@@ -599,6 +681,10 @@ static int g_fstat(struct _reent *r, void *fs, struct stat *st)
 		PHYSFS_sint64 l = f->mem ? (PHYSFS_sint64)f->len : PHYSFS_fileLength(f->pf);
 		st->st_size = l > 0 ? l : 0;
 		return 0;
+	}
+	if (f->wlen && wb_flush(f) != 0) {
+		r->_errno = errno ? errno : EIO;
+		return -1;
 	}
 	if (fstat(f->fd, st) != 0) {
 		r->_errno = errno;
