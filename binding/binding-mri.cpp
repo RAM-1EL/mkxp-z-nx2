@@ -250,6 +250,21 @@ static VALUE nx2KbdInitial(VALUE, VALUE text)
     nx2KbdSetInitial(RB_TYPE_P(text, T_STRING) ? StringValueCStr(text) : "");
     return Qnil;
 }
+/* Font placement (src/display/font.cpp): Windows metrics for games made on
+ * RPG Maker for Windows, asked from NXCompat.windows_text_layout? once. */
+extern bool (*nxWindowsTextLayoutHook)();
+static bool nxAskWindowsTextLayout()
+{
+    int state = 0;
+    VALUE v = rb_eval_string_protect(
+        "defined?(::NXCompat) && ::NXCompat.respond_to?(:windows_text_layout?) && "
+        "::NXCompat.windows_text_layout? ? true : false", &state);
+    if (state) {
+        rb_set_errinfo(Qnil);
+        return false;
+    }
+    return RTEST(v);
+}
 /* NX2.xor(data, key): data XOR the key repeated, as a binary string
  * (nx_compat.rb: Infinite Fusion's Encryption.xor, in Ruby ~2 s). */
 static VALUE nx2Xor(VALUE, VALUE data, VALUE key)
@@ -356,6 +371,7 @@ static void mriBindingInit() {
         "  end\n"
         "  alias Call call\n"
         "end\n");
+    nxWindowsTextLayoutHook = nxAskWindowsTextLayout;
     {
         VALUE nx2 = rb_define_module("NX2");
         rb_define_module_function(nx2, "menu_requested?", RUBY_METHOD_FUNC(nx2MenuRequested), 0);

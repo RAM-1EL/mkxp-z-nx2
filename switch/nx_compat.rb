@@ -12,6 +12,17 @@ module NXCompat
     defined?(::Essentials::VERSION) ? true : false
   end
 
+  # Text placed as on RPG Maker for Windows (font.cpp: usWin metrics)
+  # rather than as on mkxp-z (hhea): games not made for mkxp-z, i.e. neither
+  # Essentials v19+ nor shipping an mkxp.json. Asked once by the engine, at
+  # the first font it opens.
+  def self.windows_text_layout?
+    return false if ruby3_game?
+    json = (File.exist?("mkxp.json") rescue false)
+    log("text layout: #{json ? "mkxp-z (mkxp.json)" : "Windows (game made for RGSS)"}")
+    !json
+  end
+
   # 1 (XP), 2 (VX), 3 (VX Ace)
   def self.rgss
     @rgss ||= defined?(::NX2) && ::NX2.respond_to?(:rgss_version) ? ::NX2.rgss_version : (defined?(::RGSS_VERSION) ? 3 : 1)

@@ -100,6 +100,44 @@ static void nxFixPositiveDescender(FT_Face face)
 	face->descender = -face->descender;
 	face->height = face->ascender - face->descender + (gap > 0 ? gap : 0);
 }
+
+/* Text placement as RPG Maker on Windows. GDI puts the baseline usWinAscent
+ * below the top of the line and makes the line usWinAscent + usWinDescent
+ * tall; FreeType/SDL_ttf use the hhea ascender and descender. In the Power
+ * fonts the two differ (Power Green: hhea 1536/512, usWin 1884/570), so text
+ * sits ~3 px higher than on Windows: Sage draws the battle names at y = -4,
+ * their tops were cut off (and in Power Red and Blue the capitals rise above
+ * the hhea ascender: SDL_ttf clipped every one). Games made on mkxp-z
+ * (Essentials v19+, or an mkxp.json in the game) were laid out with hhea and
+ * keep it. Asked once, at the first font opened (from the Ruby thread, after
+ * the scripts are loaded), through a hook binding-mri sets. */
+bool (*nxWindowsTextLayoutHook)() = nullptr;
+
+static bool nxWindowsTextLayout()
+{
+	static int state = -1;
+	if (state < 0) {
+		state = nxWindowsTextLayoutHook && nxWindowsTextLayoutHook() ? 1 : 0;
+		fprintf(stderr, "[nx2] text layout: %s metrics\n", state ? "Windows (usWin)" : "mkxp-z (hhea)");
+	}
+	return state == 1;
+}
+
+static void nxUseWinMetrics(FT_Face face)
+{
+	if (!face || !FT_IS_SCALABLE(face) || !nxWindowsTextLayout())
+		return;
+	TT_OS2 *os2 = (TT_OS2 *)FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
+	if (!os2 || os2->version == 0xFFFFU)
+		return;
+	int asc = os2->usWinAscent;
+	int desc = abs((FT_Short)os2->usWinDescent);
+	if (asc + desc <= 0)
+		return;
+	face->ascender = (FT_Short)asc;
+	face->descender = (FT_Short)-desc;
+	face->height = (FT_Short)(asc + desc);
+}
 #endif
 
 static SDL_RWops *openBundledFont()
@@ -854,6 +892,7 @@ SharedFontState::getFont(Exception &exception, std::string family,
 #endif // MKXPZ_RETRO
 #ifdef __SWITCH__
 		nxFixPositiveDescender(face);
+		nxUseWinMetrics(face);
 #endif
 		/* This is should always be true, but we may as well check... */
 		if (FT_IS_SCALABLE( face ))
