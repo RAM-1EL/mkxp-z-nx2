@@ -76,6 +76,8 @@ appels à des programmes, API mkxp-z. Statut de tous : **À tester** sur console
 
 Titres du sélecteur : Game.ini en Windows-1252 (« Pok\xe9mon ») maintenant converti en UTF-8, au lieu du nom de fichier.
 
+Sélecteur refait (2026-12-09, `switch/native/nx_picker.h`) : carrousel de couvertures sur le fond flouté du jeu choisi, animations au temps (plus de dessin ligne à ligne), archives lues par un fil à part (l'écran ne gèle plus) et gardées dans `sdmc:/mkxp/system/nx2/thumbs/` (instantané au 2ᵉ lancement). Couverture : image choisie avec Y (`covers/<jeu>.pick`), sinon capture de l'écran du jeu (`covers/<jeu>.png`, prise au premier A après 3 s sur un écran clair et détaillé, ou par le menu MINUS « Image du jeu ... : cet écran »), sinon la meilleure image de Graphics/Titles : les images d'exemple d'Essentials (crédits, splash presque noirs, faux title.png présent dans 8 jeux) sont reconnues par leurs pixels, les images sombres, unies, transparentes ou en bande sont écartées, les noms « title » et les mots du nom du jeu favorisés. Simulation sur le lot Z:\mkxp2 : vrai titre pour 21 jeux sur 27 ; Fuso's Meteor, Hollow Woods, Reforged Bronze, Iberia, Sage, Solar Light : carte avec l'initiale jusqu'à la capture. À valider sur console.
+
 Statuts possibles : Jouable, Jouable avec défauts, Bloquant, Ne démarre pas.
 
 ## Bugs

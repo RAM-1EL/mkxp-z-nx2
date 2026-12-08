@@ -16,6 +16,7 @@ module NXKeys
     %w[M N O P Q R S T U V W X],
     %w[Y Z 0 1 2 3 4 5 6 7 8 9],
     ["NX_FPS"], # not a key: the FPS counter, on or off
+    ["NX_COVER"], # not a key: this screen as the game's cover (NXCover)
   ]
   LABELS = { "Escape" => "Esc", "Return" => "Entrée", "Space" => "Espace",
              "Backspace" => "Retour", "Delete" => "Suppr", "Left Shift" => "Maj",
@@ -55,6 +56,7 @@ module NXKeys
     sp.bitmap = Bitmap.new(w, h)
     draw(sp.bitmap)
     sent = nil
+    cover = false
     loop do
       update.call
       IN_UPDATE.call
@@ -67,6 +69,9 @@ module NXKeys
         elsif IN_TRIGGER.call(K_OK) && key == "NX_FPS"
           NXFps.on = !NXFps.on
           @msg = NXFps.on ? "Compteur FPS affiché (en haut à gauche)" : "Compteur FPS masqué"
+        elsif IN_TRIGGER.call(K_OK) && key == "NX_COVER"
+          cover = true
+          break
         elsif IN_TRIGGER.call(K_OK) then @mode = :action; @act = 0
         elsif IN_REPEAT.call(K_UP) then @row = (@row - 1) % KEYS.size; fit_col
         elsif IN_REPEAT.call(K_DOWN) then @row = (@row + 1) % KEYS.size; fit_col
@@ -114,6 +119,7 @@ module NXKeys
     # One more frame without the overlay, then the key: the game reads it
     # on its next Input.update.
     update.call
+    NXCover.take(true) if cover
     if sent
       NX2.press_key(sent)
       NXCompat.log("key menu: #{sent}") if defined?(NXCompat)
@@ -151,6 +157,7 @@ module NXKeys
 
   def self.label(k)
     return (NXFps.on ? "Compteur FPS : affiché" : "Compteur FPS : masqué") if k == "NX_FPS"
+    return "Image du jeu dans le menu de départ : cet écran" if k == "NX_COVER"
     LABELS[k] || k
   end
 
@@ -237,6 +244,99 @@ module NXKeys
   end
 end
 
+# The game's cover in the game selection screen (switch/native/nx_picker.h):
+# a capture of the screen, sdmc:/mkxp/system/nx2/covers/<game>.png. Taken
+# by itself at the first A press after 3 s of play that falls on a bright,
+# detailed screen (the title screen's "press A", most of the time), when the
+# game has no cover yet; or from the key menu, which also drops an image
+# chosen in the selection screen with Y (<game>.pick).
+module NXCover
+  DIR = "sdmc:/mkxp/system/nx2/covers"
+  SNAP = (::Graphics.method(:snap_to_bitmap) rescue nil)
+  @auto = nil
+  @since = nil
+
+  class << self
+    def path(ext = "png")
+      "#{DIR}/#{NX2.game}.#{ext}"
+    end
+
+    def auto_tick
+      return if @auto == :done
+      if @auto.nil?
+        @auto = File.exist?(path) || File.exist?(path("pick")) ? :done : :wait
+        @since = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        return
+      end
+      return if Process.clock_gettime(Process::CLOCK_MONOTONIC) - @since < 3
+      return unless NXKeys::IN_TRIGGER.call(NXKeys::K_OK)
+      @auto = :done if take(false)
+    rescue StandardError => e
+      NXCompat.log("cover failed: #{e.class}: #{e.message}") if defined?(NXCompat)
+      @auto = :done
+    end
+
+    # The screen now, without the FPS counter; false if it is too dark or
+    # plain for an automatic cover
+    def take(manual)
+      return false unless SNAP
+      fps = NXFps.on
+      NXFps.on = false if fps
+      bmp = SNAP.call
+      NXFps.on = true if fps
+      begin
+        ok = manual || bright?(bmp)
+        if ok
+          Dir.mkdir(DIR) rescue nil
+          write_png(bmp, path)
+          File.delete(path("pick")) if manual && File.exist?(path("pick"))
+          @auto = :done
+        end
+        NXCompat.log("cover #{manual ? 'taken' : ok ? 'captured' : 'skipped (dark screen)'}: #{path}") if defined?(NXCompat)
+        ok
+      ensure
+        bmp.dispose
+      end
+    end
+
+    def bright?(bmp)
+      raw = bmp.raw_data
+      w = bmp.width
+      h = bmp.height
+      sum = sq = 0.0
+      n = 0
+      12.times do |sy|
+        16.times do |sx|
+          o = (((2 * sy + 1) * h / 24) * w + (2 * sx + 1) * w / 32) * 4
+          l = 0.3 * raw.getbyte(o) + 0.59 * raw.getbyte(o + 1) + 0.11 * raw.getbyte(o + 2)
+          sum += l
+          sq += l * l
+          n += 1
+        end
+      end
+      mean = sum / n
+      dev = Math.sqrt([sq / n - mean * mean, 0].max)
+      mean >= 35 && dev >= 18
+    end
+
+    def write_png(bmp, filename)
+      raw = bmp.raw_data
+      w4 = bmp.width * 4
+      z = Zlib::Deflate.new(6)
+      bmp.height.times { |y| z << "\0" << raw.byteslice(y * w4, w4) }
+      idat = z.finish
+      z.close
+      chunk = ->(f, t, d) { f.write([d.bytesize].pack("N"), t, d, [Zlib.crc32(t + d)].pack("N")) }
+      File.open(filename, "wb") do |f|
+        f.write("\x89PNG\r\n\x1a\n".b)
+        chunk.(f, "IHDR", [bmp.width, bmp.height, 8, 6, 0, 0, 0].pack("N2C5"))
+        chunk.(f, "IDAT", idat)
+        chunk.(f, "IEND", "")
+      end
+    end
+  end
+end
+
 # The FPS counter: frames the game shows per second (Graphics.update calls),
 # in the top left corner, redrawn once a second. Shown or hidden from the
 # key menu; off at each launch.
@@ -309,7 +409,10 @@ class << Graphics
   alias_method :nx_keys_update, :update
   def update(*args)
     nx_keys_update(*args)
-    NXFps.tick unless defined?(NXThreads) && NXThreads.current
+    unless defined?(NXThreads) && NXThreads.current
+      NXFps.tick
+      NXCover.auto_tick
+    end
     # Opened from the game's main code only (not from a thread nx_compat.rb
     # runs as a fiber)
     if !NXKeys.open? && !(defined?(NXThreads) && NXThreads.current) && NX2.menu_requested?
