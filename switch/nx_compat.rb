@@ -131,6 +131,7 @@ module NXCompat
     ["Object", :map_alt_sprite_letters_for_pokemon] => ->(mod) { fix_alt_sprites(mod) },
     ["Object", :update_passable_tiles] => ->(mod) { fix_passable_tiles(mod) },
     ["Object", :get_raw_keystates] => ->(mod) { fix_raw_keystates(mod) },
+    ["Object", :pbValidateVersion] => ->(mod) { fix_old_poke_updater(mod) },
     ["Object", :common_keystate] => ->(mod) { fix_mouse_keystate(mod) },
     ["Bitmap", :export_png] => ->(mod) { fix_bitmap_export(mod) },
     ["Array", :first] => ->(mod) { fix_array_ends(mod, :first) },
@@ -412,6 +413,8 @@ module NXCompat
     ["Encryption", :xor] => ->(mod) { fix_xor(mod) },
     ["MapFactoryHelper", :getMapDims] => ->(mod) { fix_map_dims(mod) },
     ["Updater", :shouldUseBuiltInUpdater?] => ->(mod) { fix_updater(mod) },
+    ["PokeUpdater", :validate_version] => ->(mod) { fix_poke_updater(mod) },
+    ["FontInstaller", :install] => ->(mod) { fix_font_installer(mod) },
     ["Graphics", :delta_s] => ->(mod) { fix_delta_s(mod) },
     ["PBDebug", :log] => ->(mod) { fix_debug_log(mod, :log) },
     ["PBDebug", :dump] => ->(mod) { fix_debug_log(mod, :dump) },
@@ -520,6 +523,29 @@ module NXCompat
   # "Update available" entry on the load screen).
   def self.fix_updater(mod)
     mod.define_singleton_method(:shouldUseBuiltInUpdater?) { false }
+  end
+
+  # "Pokemon Essentials Game Updater" plugin (Pokemon Anil, Fuso's Meteor,
+  # Reforged Bronze): reads the latest version from a pastebin, then offers
+  # the Windows download or runs the Windows updater (IO.popen, exit!). Every
+  # check goes through validate_version: no check, nothing offered.
+  def self.fix_poke_updater(mod)
+    mod.define_singleton_method(:validate_version) { |*| nil }
+  end
+
+  # Essentials' FontInstaller (v16-v18 load screen) copies the game's fonts to
+  # the Windows fonts folder: here "\\Windows\\Fonts\\", which fails, so each
+  # start shows "fonts missing, copy them yourself" (Opalo, Sage, Bushido...).
+  # mkxp-z already loads the fonts in the game's Fonts/ folder.
+  def self.fix_font_installer(mod)
+    mod.define_singleton_method(:install) { |*| NXCompat.log("FontInstaller.install skipped (Fonts/ loaded by mkxp-z)"); nil }
+  end
+
+  # The plugin's older form (Fuso's Meteor): global pbValidateVersion(url,
+  # update, from_update_button), same check.
+  def self.fix_old_poke_updater(mod)
+    mod.send(:define_method, :pbValidateVersion) { |*| nil }
+    mod.send(:private, :pbValidateVersion)
   end
 
   def self.fix_xor(mod)
@@ -1064,6 +1090,20 @@ module Process
     raise Errno::ENOENT, a.first.to_s
   end
 end
+# IO.popen (Pokemon Realidea copies text to the Windows clipboard through
+# `IO.popen('clip', 'w')`, no rescue): pipes fail with ENOSYS here and the
+# game stopped. The command gets an empty stream instead: what is written
+# goes nowhere, reading gives nothing.
+class << IO
+  def popen(*a)
+    cmd = a.find { |x| x.is_a?(String) || x.is_a?(Array) }
+    NXCompat.log("IO.popen(#{cmd.inspect}): no programs on the Switch, empty stream")
+    require "stringio" unless defined?(::StringIO)
+    io = ::StringIO.new(+"")
+    return io unless block_given?
+    yield io
+  end
+end
 
 # Mutex and Queue between emulated threads: waiting gives the hand to the
 # others instead of deadlocking the only real thread.
@@ -1387,8 +1427,35 @@ module NXCompat
   # Thunder Fang: `break if !opponent.pbCanParalyze?`, meant to skip the
   # paralysis); here they leave the method, as `return`.
   JUMP_ERR = /:(\d+): Invalid (break|next)/
+  # `retry` outside a rescue (Pokemon Opalo's load screen, inside `loop do`):
+  # Ruby 1.8 restarted the block's method call, i.e. the loop; `next` does
+  # the same for a loop (and, outside one, becomes return on the next try).
+  RETRY_ERR = /:(\d+): Invalid retry/
+  # An integer followed by a lone dot at the end of a line, before a keyword
+  # line (Pokemon Sage: `@battle.weatherduration=0.` then `elsif`): Ruby 1.8
+  # read the number; Ruby 3 calls the next line as a method of it.
+  TRAILING_DOT = /(?<=[=\s(,])(\d+)\.[ \t]*(?=\r?\n[ \t]*(?:elsif|else|end|when|ensure|rescue)\b)/
 
   def self.fix_syntax(name, src, message)
+    if (r = message.to_s.scan(RETRY_ERR)).any?
+      rows = src.split("\n", -1)
+      n = 0
+      r.each do |(num)|
+        i = num.to_i - 1
+        next unless rows[i] && rows[i] =~ /\bretry\b/
+        rows[i] = rows[i].sub(/\bretry\b/, "next")
+        n += 1
+      end
+      if n > 0
+        log("script #{name}: #{n} Ruby 1.8 retry outside a rescue turned into next")
+        return rows.join("\n")
+      end
+    end
+    if src.match?(TRAILING_DOT)
+      n = src.scan(TRAILING_DOT).size
+      log("script #{name}: #{n} Ruby 1.8 numbers ending in a dot (0.) read as integers")
+      return src.gsub(TRAILING_DOT, '\1')
+    end
     lines = message.to_s.scan(JUMP_ERR)
     return nil if lines.empty?
     rows = src.split("\n", -1)
@@ -1813,7 +1880,24 @@ module NXWin32
       NXReset.request if vk.to_i == 0x7B && (flags.to_i & 2) == 0
       0
     },
+    # Pokemon Uakitite's minigame anti-cheat (WindowFocus.game_in_focus?, on
+    # every frame) compares the foreground window's program with its own:
+    # answered 0, the paths were nil and the player was thrown out of the
+    # minigame as a cheater. One process, one program here.
+    "kernel32:openprocess" => ->(*) { 1 },
+    "kernel32:closehandle" => ->(*) { 1 },
+    "psapi:getmodulefilenameex" => ->(_proc = 0, _mod = 0, buf = nil, size = 0, *) { NXWin32.exe_path(buf, size) },
+    "kernel32:getmodulefilename" => ->(_mod = 0, buf = nil, size = 0, *) { NXWin32.exe_path(buf, size) },
   }
+  EXE_PATH = "C:\\Game\\Game.exe"
+  # Writes the program path into a game's buffer (a String), as Windows does.
+  def self.exe_path(buf, size)
+    return 0 unless buf.is_a?(String) && !buf.frozen?
+    n = [EXE_PATH.bytesize, size.to_i - 1, buf.bytesize - 1].min
+    return 0 if n <= 0
+    buf[0, n + 1] = EXE_PATH.byteslice(0, n) + "\0"
+    n
+  end
   @simulated = {}
   def self.simulated = @simulated
   %w[xinput1_3 xinput1_4 xinput9_1_0].each do |dll|
@@ -1821,6 +1905,8 @@ module NXWin32
     FAKE["#{dll}:xinputsetstate"] = ->(*) { 0 }
   end
   %w[findwindowex findwindow setwindowtext].each { |f| FAKE["user32:#{f}a"] = FAKE["user32:#{f}"] }
+  FAKE["kernel32:getmodulefilenamea"] = FAKE["kernel32:getmodulefilename"]
+  FAKE["psapi:getmodulefilenameexa"] = FAKE["psapi:getmodulefilenameex"]
 
   # A game that wraps Win32API.new itself with `alias_method :x, :new` in
   # its singleton class (Pokemon Insurgence 2.0.3's Platform layer) aliases

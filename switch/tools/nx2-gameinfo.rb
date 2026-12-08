@@ -1,17 +1,21 @@
 #!/usr/bin/env ruby
 # Fiche d'un jeu avant de le tester sur mkxp-z NX2.
 #
-#   switch/tools/nx2-gameinfo.rb <dossier du jeu | jeu.mkxpz | jeu.zip>
+#   switch/tools/nx2-gameinfo.rb <dossier du jeu | jeu.mkxpz | jeu.zip | jeu.rar | jeu.7z>
 #
 # Lit Game.ini, mkxp.json, les scripts (Scripts.rxdata, PluginScripts.rxdata,
-# Data/Scripts/**/*.rb) et la liste des fichiers, sans rien modifier, puis
-# donne : RGSS (XP/VX/VX Ace), version de Pokémon Essentials, et ce qui risque
-# de poser problème sur Switch (Win32API, souris, vidéos, MIDI, threads,
-# réseau, polices Windows...). Un dossier sans Game.ini mais avec un seul
-# .mkxpz/.zip est lu à travers cette archive.
+# Data/Scripts/**/*.rb, et ceux d'une archive .rgssad) et la liste des
+# fichiers, sans rien modifier, puis donne : RGSS (XP/VX/VX Ace), version de
+# Pokémon Essentials, et ce qui risque de poser problème sur Switch (Win32API,
+# souris, vidéos, MIDI, threads, réseau, polices Windows...). Un dossier sans
+# Game.ini mais avec un seul .mkxpz/.zip est lu à travers cette archive. Dans
+# une archive téléchargée, le jeu peut être dans un sous-dossier (celui qui a
+# Game.ini). .rar et .7z passent par bsdtar (libarchive).
 require "zlib"
 require "json"
 require "open3"
+require "tmpdir"
+require "fileutils"
 
 class Source
   attr_reader :label, :files
@@ -21,7 +25,16 @@ class Source
       arcs = Dir.children(path).select { |f| f =~ /\.(mkxpz|zip)\z/i }
       return Zip.new(File.join(path, arcs[0])) if arcs.size == 1
     end
-    File.directory?(path) ? Dir_.new(path) : Zip.new(path)
+    return Dir_.new(path) if File.directory?(path)
+    path =~ /\.(mkxpz|zip)\z/i ? Zip.new(path) : Tar.new(path)
+  end
+
+  # The game's folder inside a downloaded archive: the shortest path holding
+  # Game.ini (or Game.exe). Files are then named from it.
+  def strip_root!
+    top = @all.select { |f| f =~ %r{(\A|/)game\.(ini|exe)\z}i }.min_by(&:size)
+    @prefix = top ? top[0, top.rindex("/").to_i + (top.include?("/") ? 1 : 0)] : ""
+    @files = @all.select { |f| f.start_with?(@prefix) }.map { |f| f[@prefix.size..] }
   end
 
   # Path whatever its case and slashes (Windows games), or nil.
@@ -41,6 +54,7 @@ class Dir_ < Source
     abort "find a échoué sur #{root}" unless st.success?
     @sizes = out.split("\n").to_h { |l| n, z = l.split("\t"); [n, z.to_i] }
     @files = @sizes.keys
+    @prefix = ""
   end
 
   def read(f) = File.binread(File.join(@root, f))
@@ -53,20 +67,57 @@ class Zip < Source
     @label = arc
     out, st = Open3.capture2("unzip", "-Z1", arc)
     abort "unzip n'arrive pas à lire #{arc}" unless st.success?
-    @files = out.split("\n").reject { |f| f.end_with?("/") }
+    @all = out.split("\n").reject { |f| f.end_with?("/") }
     @sizes = {}
     Open3.capture2("unzip", "-Zl", arc)[0].each_line do |l|
       c = l.split(/\s+/, 10)
       @sizes[c[9].chomp] = c[3].to_i if c.size == 10
     end
+    strip_root!
   end
 
   def read(f)
-    out, st = Open3.capture2("unzip", "-p", @arc, f.gsub(/([\[\]*?])/, '\\\\\1'), binmode: true)
+    out, st = Open3.capture2("unzip", "-p", @arc, (@prefix + f).gsub(/([\[\]*?])/, '\\\\\1'), binmode: true)
     st.success? ? out : ""
   end
 
-  def size(f) = @sizes[f] || 0
+  def size(f) = @sizes[@prefix + f] || 0
+end
+
+# .rar, .7z and other archives, through bsdtar (read only).
+class Tar < Source
+  def initialize(arc)
+    @arc = arc
+    @label = arc
+    out, st = Open3.capture2("bsdtar", "-tvf", arc)
+    abort "bsdtar n'arrive pas à lire #{arc}" unless st.success?
+    @sizes = {}
+    out.each_line do |l|
+      next if l.start_with?("d")
+      c = l.chomp.split(/\s+/, 9)
+      @sizes[c[8]] = c[4].to_i if c.size == 9
+    end
+    @all = @sizes.keys
+    strip_root!
+  end
+
+  # The files this tool reads (Data/, Plugins/, .ini, .json, .rgssad) come
+  # out in one pass into a temporary folder: bsdtar reads the whole archive
+  # for each extraction (a .rar with 300 scripts took minutes).
+  def read(f)
+    unless @tmp
+      @tmp = Dir.mktmpdir("nx2-gameinfo")
+      at_exit { FileUtils.rm_rf(@tmp) }
+      pats = %w[Data/* Plugins/* *.ini *.json *.rgssad].map { |x| "--include=#{@prefix}#{x}" }
+      Open3.capture2e("bsdtar", "-xf", @arc, "-C", @tmp, *pats)
+    end
+    local = File.join(@tmp, @prefix + f)
+    return File.binread(local) if File.file?(local)
+    out, st = Open3.capture2("bsdtar", "-xOf", @arc, @prefix + f, binmode: true)
+    st.success? ? out : ""
+  end
+
+  def size(f) = @sizes[@prefix + f] || 0
 end
 
 # Every zlib-compressed string inside a Marshal dump (Scripts.rxdata:
@@ -120,7 +171,7 @@ rgss ||= if files.any? { |f| f =~ /\.rvdata2\z/i } then 3
 maker = { 1 => "RPG Maker XP (RGSS1)", 2 => "RPG Maker VX (RGSS2)", 3 => "RPG Maker VX Ace (RGSS3)" }[rgss] || "inconnu"
 puts "   titre : #{title.inspect}, moteur : #{maker}, Library=#{lib.inspect}"
 crypt = files.select { |f| f =~ /\.rgss(ad|2a|3a)\z/i }
-puts "   archive chiffrée : #{crypt.join(', ')} (mkxp-z la lit ; les scripts ne sont pas analysables ici)" unless crypt.empty?
+puts "   archive chiffrée : #{crypt.join(', ')} (mkxp-z la lit)" unless crypt.empty?
 if (j = src.find("mkxp.json"))
   cfg = (JSON.parse(src.read(j).gsub(%r{^\s*//.*$}, "").gsub(/,(\s*[}\]])/, '\\1')) rescue nil)
   keys = cfg ? cfg.slice("rgssVersion", "defScreenW", "defScreenH", "fixedFramerate", "midiSoundFont",
@@ -133,6 +184,20 @@ code = []
 sp = src.find(scripts_path.to_s) || src.find("Data/Scripts.rxdata") || src.find("Data/Scripts.rvdata") ||
      src.find("Data/Scripts.rvdata2")
 code += scripts_in(src.read(sp)) if sp
+# Scripts inside an encrypted archive (old games: Game.rgssad), read with
+# nx2-rgssad.py into a temporary folder.
+if !sp && (arc = crypt.first)
+  Dir.mktmpdir("nx2-gameinfo") do |tmp|
+    a = File.join(tmp, "game.rgss")
+    File.binwrite(a, src.read(arc))
+    Open3.capture2e("python3", "-I", File.join(__dir__, "nx2-rgssad.py"), a, tmp, "Scripts")
+    s = Dir.glob(File.join(tmp, "**/Scripts.r{x,v}data{,2}"), File::FNM_CASEFOLD).first
+    if s
+      code += scripts_in(File.binread(s))
+      puts "   scripts lus dans #{arc}"
+    end
+  end
+end
 if (pp = src.find("Data/PluginScripts.rxdata"))
   code += scripts_in(src.read(pp))
 end

@@ -53,6 +53,33 @@ static bool validUtf8(const std::string &s)
     return true;
 }
 
+/* Game.ini written by RPG Maker XP on Windows: Windows-1252 ("Pok\xe9mon").
+ * Each byte as its Unicode character, in UTF-8 (0x80-0x9F through the
+ * Windows-1252 table; undefined ones become '?'). */
+static std::string cp1252ToUtf8(const std::string &s)
+{
+    static const unsigned short hi[32] = {
+        0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+        0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178};
+    std::string out;
+    for (unsigned char c : s) {
+        unsigned cp = c < 0x80 ? c : c < 0xA0 ? hi[c - 0x80] : c;
+        if (!cp)
+            cp = '?';
+        if (cp < 0x80) {
+            out += (char)cp;
+        } else if (cp < 0x800) {
+            out += (char)(0xC0 | (cp >> 6));
+            out += (char)(0x80 | (cp & 0x3F));
+        } else {
+            out += (char)(0xE0 | (cp >> 12));
+            out += (char)(0x80 | ((cp >> 6) & 0x3F));
+            out += (char)(0x80 | (cp & 0x3F));
+        }
+    }
+    return out;
+}
+
 static std::string lower(std::string s)
 {
     for (char &c : s)
@@ -130,8 +157,8 @@ static void loadInfo(SDL_Renderer *r, const char *argv0, Game &g)
                 std::string t = line.substr(6);
                 if (t.size() >= 3 && (unsigned char)t[0] == 0xEF && (unsigned char)t[1] == 0xBB)
                     t.erase(0, 3);
-                if (!t.empty() && validUtf8(t))
-                    g.title = t;
+                if (!t.empty())
+                    g.title = validUtf8(t) ? t : cp1252ToUtf8(t);
                 break;
             }
         }
