@@ -138,6 +138,37 @@ static void nxUseWinMetrics(FT_Face face)
 	face->descender = (FT_Short)-desc;
 	face->height = (FT_Short)(asc + desc);
 }
+
+/* Pixel fonts (Truth And Ideals, Power Green...) are drawn on a grid of big
+ * square pixels (Truth And Ideals: 100 units in a 1024 em). Without hinting,
+ * at a size where one big pixel is not a whole number of screen pixels (2.05
+ * at ppem 21), the baseline stays sharp but the top of every letter falls
+ * between two pixel rows and comes out as a grey, blurred row. Light hinting
+ * (FreeType's auto-hinter, vertical only: widths and advances unchanged)
+ * snaps the letter heights to the pixel grid. A font is a pixel font when the
+ * boxes of its letters and digits share a unit of at least 1/40 em. */
+static bool nxPixelGridFont(FT_Face face)
+{
+	if (!face || !FT_IS_SCALABLE(face) || face->units_per_EM == 0)
+		return false;
+	static const char chars[] = "ABCDEHIKLMNOPRSTUVWXZabcdeghiklmnoprstuvwxyz0123456789";
+	unsigned long g = 0;
+	int glyphs = 0;
+	for (const char *c = chars; *c; c++) {
+		FT_UInt gi = FT_Get_Char_Index(face, (FT_ULong)*c);
+		if (!gi || FT_Load_Glyph(face, gi, FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING))
+			continue;
+		const FT_Glyph_Metrics &m = face->glyph->metrics;
+		if (m.width == 0 || m.height == 0)
+			continue;
+		for (FT_Pos v : { m.horiBearingX, m.horiBearingY, m.width, m.height }) {
+			unsigned long a = (unsigned long)(v < 0 ? -v : v);
+			while (a) { unsigned long t = g % a; g = a; a = t; }
+		}
+		glyphs++;
+	}
+	return glyphs >= 20 && g * 40 >= face->units_per_EM;
+}
 #endif
 
 static SDL_RWops *openBundledFont()
@@ -954,7 +985,15 @@ SharedFontState::getFont(Exception &exception, std::string family,
 		if (font)
 		{
 			/* RGSS doesn't use font hinting */
-			TTF_SetFontHinting(font, p->fontHinting);
+			int hinting = p->fontHinting;
+#ifdef __SWITCH__
+			if (hinting == TTF_HINTING_NONE && nxPixelGridFont(TTF_FONT_TO_FT_FACE(font))) {
+				hinting = TTF_HINTING_LIGHT;
+				fprintf(stderr, "[nx2] pixel font %s at ppem %d: light hinting\n",
+				        TTF_FONT_TO_FT_FACE(font)->family_name, ppemMult);
+			}
+#endif
+			TTF_SetFontHinting(font, hinting);
 		}
 #endif // MKXPZ_RETRO
 	}
