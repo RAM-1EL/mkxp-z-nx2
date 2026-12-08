@@ -205,12 +205,13 @@ def main():
     # --- Performances
     perf = []
     for l in out:
-        m = re.search(r"\] f(\d+)(?: t[\d.]+)? perf: fps ([\d.]+) target (\S+) worst (\d+) ms gc \+(\d+) heap (\d+)"
+        m = re.search(r"\] f(\d+)(?: t[\d.]+)? perf: fps ([\d.]+) target (\S+) worst (\d+) ms(?: late (\d+) hitches (\d+))? gc \+(\d+) heap (\d+)"
                       r"(?: mem ([\d.]+)/([\d.]+) MB)?(?: bitmaps (-?\d+) live)?", l)
         if m:
-            f, fps, tgt, worst, gc, heap, used, total, bmp = m.groups()
+            f, fps, tgt, worst, late, hitch, gc, heap, used, total, bmp = m.groups()
             perf.append(dict(f=int(f), fps=float(fps), tgt=float(tgt) if tgt.replace(".", "").isdigit() else None,
                              worst=int(worst), gc=int(gc), heap=int(heap),
+                             late=int(late) if late else None, hitch=int(hitch) if hitch else None,
                              used=float(used) if used else None, total=float(total) if total else None,
                              bmp=int(bmp) if bmp else None))
     print(f"\n== Performances (fenêtres de 10 s : {len(perf)}, soit ~{len(perf) * 10 // 60} min)")
@@ -218,6 +219,18 @@ def main():
         avg = sum(p["fps"] for p in perf) / len(perf)
         low = [p for p in perf if p["tgt"] and p["fps"] < 0.9 * p["tgt"]]
         print(f"   FPS moyen {avg:.1f} ; fenêtres sous 90 % de la cible du jeu : {len(low)} ({100 * len(low) // len(perf)} %)")
+        hp = [p for p in perf if p["late"] is not None]
+        if hp:
+            mins = len(hp) * 10 / 60
+            nl = sum(p["late"] for p in hp); nh = sum(p["hitch"] for p in hp)
+            print(f"   images en retard (> 1,5 image) : {nl}, soit {nl / mins:.0f}/min ; à-coups (> 2,5 images) : {nh}, "
+                  f"soit {nh / mins:.0f}/min (détail : lignes « hitch: »)")
+            hl = [re.search(r"hitch: (\d+) ms \(logic (\d+) ms, Graphics.update (\d+) ms\)", l) for l in out]
+            hl = [tuple(map(int, m.groups())) for m in hl if m]
+            if hl:
+                lg = sum(1 for h in hl if h[1] >= h[2])
+                print(f"   à-coups détaillés : {len(hl)}, dont {lg} dans la logique Ruby (voir « slow: ») et "
+                      f"{len(hl) - lg} dans Graphics.update (dessin, envoi de textures, swap)")
         targets = Counter(int(p["tgt"]) for p in perf if p["tgt"])
         print("   cibles du jeu : " + ", ".join(f"{t} fps ({n} fenêtres)" for t, n in sorted(targets.items())))
         for p in sorted(low, key=lambda p: p["fps"] / p["tgt"])[: (None if all_items else LIMIT)]:

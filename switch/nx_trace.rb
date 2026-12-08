@@ -184,10 +184,11 @@ module Graphics
   class << self
     alias_method :nx_trace_update, :update
     def update(*a)
-      # A frame over 100 ms: where the game was before and after it.
+      # Game logic over 2.5 frames (62 ms at 40 fps, 100 ms at most): where
+      # the game was before and after it.
       now = (Process.clock_gettime(Process::CLOCK_MONOTONIC) rescue nil)
       here = NXTrace.where
-      if now && @nx_trace_last && now - @nx_trace_last > 0.1
+      if now && @nx_trace_last && now - @nx_trace_last > NXTrace.slow_limit
         ms = ((now - @nx_trace_last) * 1000).round
         gcs = GC.count - (@nx_trace_gc || GC.count)
         NXTrace.log("slow: #{ms} ms between updates, from " +
@@ -416,6 +417,16 @@ end
 # switch/tools/nx2-logscan.py (FPS drops, leaks over a long session).
 module NXTrace
   PERF_WINDOW = 10.0
+
+  # One frame at the game's rate, and the "slow:" threshold: 2.5 frames,
+  # 100 ms at most.
+  def self.slow_frame
+    1.0 / [((Graphics.frame_rate rescue 40) || 40).to_f, 1.0].max
+  end
+
+  def self.slow_limit
+    [2.5 * slow_frame, 0.1].min
+  end
   @perf_t0 = nil
 
   def self.perf_frame(before, after)
@@ -430,6 +441,21 @@ module NXTrace
     @perf_n += 1
     d = after - (@perf_prev || before)
     @perf_worst = d if d > @perf_worst
+    # Late frames (over 1.5 frames: one frame shown twice) and hitches (over
+    # 2.5 frames). Each hitch is logged with its split: logic (the game's
+    # Ruby, detailed by "slow:" above) or Graphics.update (drawing, texture
+    # uploads, the swap), which "slow:" cannot see.
+    frame = slow_frame
+    if d > 1.5 * frame
+      @perf_late = (@perf_late || 0) + 1
+      if d > 2.5 * frame
+        @perf_hitch = (@perf_hitch || 0) + 1
+        if @perf_hitch <= 20
+          log(format("hitch: %d ms (logic %d ms, Graphics.update %d ms)", (d * 1000).round,
+                     ((before - (@perf_prev || before)) * 1000).round, ((after - before) * 1000).round))
+        end
+      end
+    end
     # Where frame time goes: the game's Ruby code between two updates
     # (logic), and Graphics.update itself (draw, then the frame limiter's
     # wait and the buffer swap, from NX2.frame_stats).
@@ -442,12 +468,15 @@ module NXTrace
     mem = (NX2.memory rescue nil)
     mb = mem ? format(" mem %.1f/%.1f MB", mem[0] / 1048576.0, mem[1] / 1048576.0) : ""
     gc = GC.count
-    log(format("perf: fps %.1f target %s worst %d ms gc +%d heap %d%s bitmaps %d live (+%d -%d)",
+    log(format("perf: fps %.1f target %s worst %d ms late %d hitches %d gc +%d heap %d%s bitmaps %d live (+%d -%d)",
                @perf_n / span, (Graphics.frame_rate rescue "?"), (@perf_worst * 1000).round,
+               @perf_late || 0, @perf_hitch || 0,
                gc - @perf_gc, (GC.stat(:heap_live_slots) rescue 0), mb,
                bmp_new - bmp_gone, bmp_new - (@perf_bn || 0), bmp_gone - (@perf_bg || 0)))
     @perf_bn = bmp_new
     @perf_bg = bmp_gone
+    @perf_late = 0
+    @perf_hitch = 0
     @perf_t0 = after
     @perf_n = 0
     @perf_worst = 0.0

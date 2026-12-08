@@ -11,7 +11,8 @@ Suivi de la campagne de tests sur console. Une ligne par jeu, un identifiant par
   - Sans dossier, liste les fichiers ; avec, extrait (seulement les noms contenant le filtre). L'archive n'est que lue.
   - Pour lire les scripts et les évènements d'un jeu avant de le lancer (`Data/Scripts.rvdata*`).
 - **Pendant le test :** `trace = on` dans `sdmc:/mkxp/config.ini`, pour la première session d'un jeu.
-  - La trace ajoute toutes les 10 s une ligne `perf` (FPS par rapport à la cible du jeu, pire image, GC, mémoire).
+  - La trace ajoute toutes les 10 s une ligne `perf` (FPS par rapport à la cible du jeu, pire image, images en retard
+    et à-coups, GC, mémoire) ; chaque à-coup (plus de 2,5 images) a sa ligne `hitch:` (logique Ruby ou Graphics.update).
   - Elle note aussi les lectures lentes : `File.open` à partir de 50 ms, `load_data`, `Marshal.load` et `Audio` à partir de 20 ms.
 - **Après le test :** copier `sdmc:/mkxp/logs/mkxp.log` et `mkxp-err.log` sur le Bureau, puis lancer
   `python3 switch/tools/nx2-logscan.py`.
