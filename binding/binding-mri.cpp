@@ -185,6 +185,19 @@ static Uint32 nx2KeyUp(Uint32, void *sc)
     return 0;
 }
 
+/* Key menu, "Retour au menu des jeux": the NRO starts again on the game
+ * list once this one has quit (SDL_QUIT, as the HOME menu's close). */
+static VALUE nx2BackToMenu(VALUE)
+{
+    if (nx2_restart_menu() != 0)
+        return Qfalse;
+    SDL_Event q;
+    SDL_zero(q);
+    q.type = SDL_QUIT;
+    SDL_PushEvent(&q);
+    return Qtrue;
+}
+
 static VALUE nx2MenuRequested(VALUE)
 {
     return nx2_menu_take() ? Qtrue : Qfalse;
@@ -375,6 +388,7 @@ static void mriBindingInit() {
     {
         VALUE nx2 = rb_define_module("NX2");
         rb_define_module_function(nx2, "menu_requested?", RUBY_METHOD_FUNC(nx2MenuRequested), 0);
+        rb_define_module_function(nx2, "back_to_menu", RUBY_METHOD_FUNC(nx2BackToMenu), 0);
         rb_define_module_function(nx2, "press_key", RUBY_METHOD_FUNC(nx2PressKey), 1);
         rb_define_module_function(nx2, "capture_start", RUBY_METHOD_FUNC(nx2CaptureStart), 0);
         rb_define_module_function(nx2, "capture_stop", RUBY_METHOD_FUNC(nx2CaptureStop), 0);

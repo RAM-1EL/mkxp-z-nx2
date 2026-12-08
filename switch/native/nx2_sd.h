@@ -61,6 +61,9 @@ int nx2_keymap_save(const char *button, const char *key);
  * again with --nx2-game=<entry> (0) or fails when it cannot (-1). */
 void nx2_set_launch(const char *nro, const char *entry);
 int nx2_restart(void);
+/* The key menu's "back to the game list": hbloader starts the NRO again
+ * without --nx2-game, so the selection screen shows (0), or -1. */
+int nx2_restart_menu(void);
 /* The --nx2-game=<entry> argument, or NULL. */
 const char *nx2_launch_arg(int argc, char **argv);
 

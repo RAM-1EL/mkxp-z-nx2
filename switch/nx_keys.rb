@@ -17,6 +17,7 @@ module NXKeys
     %w[Y Z 0 1 2 3 4 5 6 7 8 9],
     ["NX_FPS"], # not a key: the FPS counter, on or off
     ["NX_COVER"], # not a key: this screen as the game's cover (NXCover)
+    ["NX_QUIT"], # not a key: back to the game list (asks first)
   ]
   LABELS = { "Escape" => "Esc", "Return" => "Entrée", "Space" => "Espace",
              "Backspace" => "Retour", "Delete" => "Suppr", "Left Shift" => "Maj",
@@ -57,6 +58,7 @@ module NXKeys
     draw(sp.bitmap)
     sent = nil
     cover = false
+    quit = false
     loop do
       update.call
       IN_UPDATE.call
@@ -69,6 +71,8 @@ module NXKeys
         elsif IN_TRIGGER.call(K_OK) && key == "NX_FPS"
           NXFps.on = !NXFps.on
           @msg = NXFps.on ? "Compteur FPS affiché (en haut à gauche)" : "Compteur FPS masqué"
+        elsif IN_TRIGGER.call(K_OK) && key == "NX_QUIT"
+          @mode = :quit
         elsif IN_TRIGGER.call(K_OK) && key == "NX_COVER"
           cover = true
           break
@@ -90,6 +94,19 @@ module NXKeys
           else @mode = :grid
           end
         else redraw = false
+        end
+      when :quit
+        if IN_TRIGGER.call(K_BACK) then @mode = :grid
+        elsif IN_TRIGGER.call(K_OK)
+          if NX2.back_to_menu
+            NXCompat.log("key menu: back to the game list") if defined?(NXCompat)
+            quit = true
+            break
+          end
+          @msg = "Impossible de revenir au menu (lancé sans hbmenu ?)"
+          @mode = :grid
+        else
+          redraw = false
         end
       when :capture
         if (button = NX2.capture_take)
@@ -120,6 +137,7 @@ module NXKeys
     # on its next Input.update.
     update.call
     NXCover.take(true) if cover
+    loop { update.call } if quit # the engine ends the game (SDL_QUIT)
     if sent
       NX2.press_key(sent)
       NXCompat.log("key menu: #{sent}") if defined?(NXCompat)
@@ -158,6 +176,7 @@ module NXKeys
   def self.label(k)
     return (NXFps.on ? "Compteur FPS : affiché" : "Compteur FPS : masqué") if k == "NX_FPS"
     return "Image du jeu dans le menu de départ : cet écran" if k == "NX_COVER"
+    return "Retour au menu des jeux" if k == "NX_QUIT"
     LABELS[k] || k
   end
 
@@ -228,6 +247,19 @@ module NXKeys
         font(b, ch * 0.4, sel, sel ? Color.new(255, 255, 255) : Color.new(200, 206, 220))
         b.draw_text(bx, yy, bw, ch, t, 1)
       end
+    when :quit
+      bw = [w * 3 / 4, cw * 9].max
+      bh = ch * 3
+      bx = (w - bw) / 2
+      by = (h - bh) / 2
+      b.fill_rect(bx - 2, by - 2, bw + 4, bh + 4, Color.new(230, 120, 90))
+      b.fill_rect(bx, by, bw, bh, Color.new(20, 24, 36))
+      font(b, ch * 0.42, true, Color.new(235, 238, 245))
+      b.draw_text(bx, by, bw, ch, "Revenir au menu des jeux ?", 1)
+      font(b, ch * 0.34, false, Color.new(255, 200, 180))
+      b.draw_text(bx, by + ch, bw, ch, "Ce qui n'est pas sauvegardé sera perdu", 1)
+      font(b, ch * 0.34, false, Color.new(200, 206, 220))
+      b.draw_text(bx, by + ch * 2, bw, ch, "A : revenir au menu      B : annuler", 1)
     when :capture
       bw = [w * 3 / 4, cw * 9].max
       bh = ch * 3

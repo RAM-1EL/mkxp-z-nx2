@@ -531,6 +531,21 @@ int nx2_restart(void)
 	return R_SUCCEEDED(rc) ? 0 : -1;
 }
 
+int nx2_restart_menu(void)
+{
+	if (!launch_nro[0] || strchr(launch_nro, '"'))
+		return -1;
+	if (!envHasNextLoad()) {
+		fprintf(stderr, "[nx2] back to menu: hbloader has no next-load\n");
+		return -1;
+	}
+	char args[600];
+	snprintf(args, sizeof(args), "\"%s\"", launch_nro);
+	Result rc = envSetNextLoad(launch_nro, args);
+	fprintf(stderr, "[nx2] back to menu: %s -> rc 0x%x\n", args, rc);
+	return R_SUCCEEDED(rc) ? 0 : -1;
+}
+
 const char *nx2_launch_arg(int argc, char **argv)
 {
 	static const char pre[] = "--nx2-game=";
