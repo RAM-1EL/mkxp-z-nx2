@@ -134,6 +134,8 @@ module NXCompat
     ["Object", :pbValidateVersion] => ->(mod) { fix_old_poke_updater(mod) },
     ["Object", :common_keystate] => ->(mod) { fix_mouse_keystate(mod) },
     ["Bitmap", :export_png] => ->(mod) { fix_bitmap_export(mod) },
+    ["Bitmap", :getData] => ->(mod) { fix_rgss_pixels(mod) },
+    ["Bitmap", :saveToPng] => ->(mod) { fix_rgss_pixels(mod) },
     ["Array", :first] => ->(mod) { fix_array_ends(mod, :first) },
     ["Array", :last] => ->(mod) { fix_array_ends(mod, :last) },
     ["String", :getbyte] => ->(mod) { fix_string(mod, :getbyte) },
@@ -333,6 +335,42 @@ module NXCompat
     rows.unpack("V*").map { |v| (v & 0xff00ff00) | ((v & 0xff) << 16) | ((v >> 16) & 0xff) }.pack("V*")
   end
 
+  # PNG from Bitmap#raw_data, written through Ruby's File (so the save
+  # folder redirection applies, unlike Bitmap#to_file in C).
+  def self.write_png(bmp, filename)
+    raw = bmp.raw_data
+    w4 = bmp.width * 4
+    z = Zlib::Deflate.new(9)
+    bmp.height.times { |y| z << "\0" << raw.byteslice(y * w4, w4) }
+    idat = z.finish
+    z.close
+    chunk = ->(f, t, d) { f.write([d.bytesize].pack("N"), t, d, [Zlib.crc32(t + d)].pack("N")) }
+    File.open(filename, "wb") do |f|
+      f.write("\x89PNG\r\n\x1a\n".b)
+      chunk.(f, "IHDR", [bmp.width, bmp.height, 8, 6, 0, 0, 0].pack("N2C5"))
+      chunk.(f, "IDAT", idat)
+      chunk.(f, "IEND", "")
+    end
+  end
+
+  # Essentials v16-v18 Sprite_Resizer: Bitmap#getData / #setData copy the
+  # pixels out of RPG Maker's memory (RtlMoveMemory on #address), and the
+  # callers index the String Ruby 1.8 style, data[i] an Integer byte. Here the
+  # copy read nothing and Ruby 3 gives a one-letter String: Sage's battle
+  # transition (BitmapTransition) crashed on "undefined method `/' for String".
+  # Rewritten on Bitmap#raw_data in a String whose [] / []= take bytes. Layout
+  # RGBA, top row first instead of BGRA bottom-up: no caller depends on it
+  # (the transition compares two bitmaps alike, asOpaque writes byte 3 =
+  # alpha in both), and saveToPng goes through write_png.
+  def self.fix_rgss_pixels(mod)
+    mod.send(:define_method, :getData) { NXByteString.new(raw_data) }
+    mod.send(:define_method, :setData) do |data|
+      data = data.pack("C*") if data.is_a?(Array)
+      self.raw_data = data
+    end
+    mod.send(:define_method, :saveToPng) { |filename| NXCompat.write_png(self, filename) }
+  end
+
   def self.fix_bitmap_export(mod)
     mod.send(:define_method, :last_row_address) { 0 }
     mod.send(:define_method, :get_data) do
@@ -351,19 +389,7 @@ module NXCompat
       b
     end
     mod.send(:define_method, :export_png) do |filename, &on_finish|
-      raw = raw_data
-      w4 = width * 4
-      z = Zlib::Deflate.new(9)
-      height.times { |y| z << "\0" << raw.byteslice(y * w4, w4) }
-      idat = z.finish
-      z.close
-      chunk = ->(f, t, d) { f.write([d.bytesize].pack("N"), t, d, [Zlib.crc32(t + d)].pack("N")) }
-      File.open(filename, "wb") do |f|
-        f.write("\x89PNG\r\n\x1a\n".b)
-        chunk.(f, "IHDR", [width, height, 8, 6, 0, 0, 0].pack("N2C5"))
-        chunk.(f, "IDAT", idat)
-        chunk.(f, "IEND", "")
-      end
+      NXCompat.write_png(self, filename)
       on_finish.call if on_finish
     end
     mod.send(:define_method, :export_bmp) do |filename|
@@ -1157,6 +1183,19 @@ end
 # Ruby 1.8 games.
 # Object#type (the object's class) and String#each (its lines) went the
 # same way, answered alike.
+# A String that indexes bytes as Ruby 1.8 did: s[i] the Integer byte,
+# s[i] = n stores it. Other forms ([i, len], ranges) stay String's.
+class NXByteString < String
+  def [](*a)
+    a.size == 1 && a[0].is_a?(Integer) ? getbyte(a[0]) : super
+  end
+
+  def []=(*a)
+    return super unless a.size == 2 && a[0].is_a?(Integer) && a[1].is_a?(Integer)
+    setbyte(a[0], a[1] & 0xff)
+  end
+end
+
 module NXObjectId
   def method_missing(name, *args, &blk)
     if args.empty? && !NXCompat.ruby3_game?
