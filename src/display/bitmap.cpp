@@ -318,6 +318,20 @@ struct BitmapPrivate
      * kept in RAM and will throw an error if they're used in
      * any context other than as Tilesets */
     SDL_Surface *megaSurface;
+#ifdef __SWITCH__
+    /* GPU copies of a mega surface, in strips of nxStripH rows (see
+     * Bitmap::stretchBlt): built on the first blt from it, dropped when the
+     * bitmap changes. */
+    std::vector<Bitmap *> nxStrips;
+    int nxStripH = 0;
+
+    void nxDropStrips()
+    {
+        for (Bitmap *b : nxStrips)
+            delete b;
+        nxStrips.clear();
+    }
+#endif
     
     /* A cached version of the bitmap in client memory, for
      * getPixel calls. Is invalidated any time the bitmap
@@ -685,6 +699,10 @@ struct BitmapPrivate
 #endif // MKXPZ_RETRO
             surface = 0;
         }
+#ifdef __SWITCH__
+        if (!nxStrips.empty())
+            nxDropStrips();
+#endif
         
         self->modified();
     }
@@ -2640,6 +2658,58 @@ void Bitmap::stretchBlt(Exception &exception,
         return;
     
     SDL_Surface *srcSurf = source.megaSurface();
+#ifdef __SWITCH__
+    /* Blit from a mega surface (a tileset too tall for a texture, kept in
+     * RAM) onto a normal bitmap: upstream uploads the source rectangle to a
+     * scratch texture on every call. Essentials' Ruby tilemap (CustomTilemap,
+     * Solar Light & Lunar Dark's 256x48000 tileset) blits each tile that way:
+     * ~1850 uploads in one repaint, 46 ms, and the stutter when walking.
+     * Keep the mega surface on the GPU in strips of whole tiles instead and
+     * blit from the strip holding the rectangle; any other case (a rectangle
+     * across two strips, too wide) goes the upstream way. */
+    if (srcSurf && !p->megaSurface && source.p->megaSurface && !source.p->animation.enabled &&
+        srcSurf->format->BytesPerPixel == 4 && srcSurf->pitch == srcSurf->w * 4)
+    {
+        BitmapPrivate *sp = source.p;
+        int maxT = glState.caps.maxTexSize;
+        int stripH = maxT - maxT % 32;
+        IntRect sr = normalizedRect(sourceRect);
+        int idx = stripH > 0 ? sr.y / stripH : -1;
+        if (idx >= 0 && srcSurf->w <= maxT && sr.h > 0 && (sr.y + sr.h - 1) / stripH == idx)
+        {
+            if (sp->nxStripH != stripH)
+            {
+                sp->nxDropStrips();
+                sp->nxStripH = stripH;
+            }
+            if ((int)sp->nxStrips.size() <= idx)
+                sp->nxStrips.resize(idx + 1, nullptr);
+            if (!sp->nxStrips[idx])
+            {
+                int h = std::min(stripH, srcSurf->h - idx * stripH);
+                Exception e;
+                Bitmap *b = new Bitmap(e, srcSurf->w, h);
+                if (!e.is_error())
+                    b->replaceRaw(e, (uint8_t *)srcSurf->pixels + (size_t)idx * stripH * srcSurf->pitch,
+                                  srcSurf->w * h * 4);
+                if (e.is_error())
+                {
+                    Debug() << "[nx2] mega surface strip failed, blitting the upstream way";
+                    delete b;
+                    b = nullptr;
+                }
+                sp->nxStrips[idx] = b;
+            }
+            if (Bitmap *strip = sp->nxStrips[idx])
+            {
+                IntRect stripRect = sourceRect;
+                stripRect.y -= idx * stripH;
+                GUARD(stretchBlt(exception, destRect, *strip, stripRect, opacity, smooth, mode));
+                return;
+            }
+        }
+    }
+#endif
     SDL_Surface *blitTemp = 0;
     bool touchesTaintedArea = mode != NORMAL || opacity < 255 || p->touchesTaintedArea(destRect);
     bool unpack_subimage = srcSurf && gl.unpack_subimage;
@@ -5904,6 +5974,9 @@ void Bitmap::releaseResources()
     // p can be null if there was an error creating this bitmap
     if (p == nullptr)
         return;
+#ifdef __SWITCH__
+    p->nxDropStrips();
+#endif
 
     if (p->selfHires && !p->assumingRubyGC) {
         delete p->selfHires;
