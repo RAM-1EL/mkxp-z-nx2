@@ -390,7 +390,13 @@ module NXCompat
   # the folder and file: ~7 ms each on the SD card, a 0.3 s stall per turn.
   # Lines are kept in memory and appended at most once a second (and at
   # exit) by NXDebugLog; same file, same content.
+  # Only Reborn's shape (one argument, a log file opened per line) is
+  # replaced: Pokemon Rejuvenation's PBDebug.log takes a debugonly: keyword
+  # and writes to a file kept open for the battle (already fast).
   def self.fix_debug_log(mod, name)
+    params = mod.method(name).parameters
+    raise "not the one-line-per-open shape (#{params.inspect})" unless params.size == 1 && params[0][0] == :req
+    raise "keeps its log file open (@@logfile)" if mod.class_variable_defined?(:@@logfile)
     mod.define_singleton_method(name) do |msg|
       next unless $INTERNAL
       file = (mod.class_variable_get(:@@filename) rescue "")
@@ -1033,6 +1039,30 @@ module Kernel
     (NXThreads.now - start).round
   end
   private :sleep
+end
+
+# The Switch runs no other programs. system, spawn and `cmd` answer as for a
+# command that does not exist (nil, Errno::ENOENT): Pokemon Rejuvenation
+# checks `system("which spd-say")` on Linux, took the stub's answer for a
+# screen reader, and restarted a speech thread for every line of text
+# (1152 failures in one battle, 15 fps).
+module Kernel
+  def system(*a)
+    NXCompat.log("system(#{a.first.inspect}): no processes on the Switch") if NXCompat.respond_to?(:log)
+    nil
+  end
+  def spawn(*a)
+    raise Errno::ENOENT, a.first.to_s
+  end
+  def `(cmd)
+    raise Errno::ENOENT, cmd.to_s
+  end
+  private :system, :spawn, :`
+end
+module Process
+  def self.spawn(*a)
+    raise Errno::ENOENT, a.first.to_s
+  end
 end
 
 # Mutex and Queue between emulated threads: waiting gives the hand to the
