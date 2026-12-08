@@ -137,6 +137,9 @@ extern "C" void nx_mark(const char *what);
 /* Preload scripts embedded by switch/native/Makefile. */
 extern "C" unsigned char nx_compat_rb[], nx_trace_rb[], nx_keys_rb[], win32_wrap_rb[], kgl2_wrap_rb[];
 extern "C" unsigned int nx_compat_rb_len, nx_trace_rb_len, nx_keys_rb_len, win32_wrap_rb_len, kgl2_wrap_rb_len;
+/* switch/stdlib: Ruby halves of pathname and monitor (see its README) */
+extern "C" unsigned char stdlib_pathname_rb[], stdlib_monitor_rb[];
+extern "C" unsigned int stdlib_pathname_rb_len, stdlib_monitor_rb_len;
 #endif
 
 #ifdef __SWITCH__
@@ -478,6 +481,28 @@ int main(int argc, char *argv[]) {
                 conf.preloadScripts.insert(conf.preloadScripts.begin() + at++, p.path);
             else
                 fprintf(stderr, "[nx2] could not write %s\n", p.path);
+        }
+        /* Not run at startup: nx_compat.rb loads them on require */
+        mkdir(NX2_SYSTEM "/stdlib", 0777);
+        struct { const char *path; const unsigned char *data; unsigned int len; } lib[] = {
+            {NX2_SYSTEM "/stdlib/pathname.rb", stdlib_pathname_rb, stdlib_pathname_rb_len},
+            {NX2_SYSTEM "/stdlib/monitor.rb", stdlib_monitor_rb, stdlib_monitor_rb_len},
+        };
+        for (auto &p : lib) {
+            bool same = false;
+            if (FILE *f = fopen(p.path, "rb")) {
+                std::vector<unsigned char> old(p.len + 1);
+                same = fread(old.data(), 1, old.size(), f) == p.len && !memcmp(old.data(), p.data, p.len);
+                fclose(f);
+            }
+            if (!same) {
+                FILE *f = fopen(p.path, "wb");
+                bool ok = f && fwrite(p.data, 1, p.len, f) == p.len;
+                if (f && fclose(f) != 0)
+                    ok = false;
+                if (!ok)
+                    fprintf(stderr, "[nx2] could not write %s\n", p.path);
+            }
         }
     }
 #endif

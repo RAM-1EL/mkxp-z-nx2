@@ -1417,7 +1417,9 @@ end
 # require_relative from such a file is resolved against its folder.
 module NXRequire
   def require(name)
-    super
+    r = super
+    NXCompat.complete_ext(name.to_s)
+    r
   rescue LoadError
     # Libraries replaced here first: the game's own copies (Reborn's
     # stdlib/rubygems.rb, socket.rb) need what this Ruby lacks (rbconfig,
@@ -1447,6 +1449,28 @@ module NXCompat
   @rel_diag = false
 
   # true/false as require answers, nil when the file isn't found.
+  # ruby-nx links pathname and monitor statically under the library's own
+  # name, C part only: `require 'pathname'` succeeded without Pathname#parent
+  # (Pokemon Rejuvenation's New Game: "undefined method `parent' for an
+  # instance of Pathname", even with its own stdlib/pathname.rb, which Ruby
+  # never reached). Their Ruby halves, Ruby 3.3's own (switch/stdlib), are
+  # written beside the preloads and loaded after the C part.
+  EXT_RUBY_HALF = {
+    "pathname" => -> { defined?(::Pathname) && !::Pathname.method_defined?(:parent) },
+    "monitor" => -> { defined?(::Monitor) && !defined?(::MonitorMixin) },
+  }
+  STDLIB_DIR = "sdmc:/mkxp/system/nx2/stdlib"
+
+  def self.complete_ext(name)
+    lib = name.sub(/\.rb\z/, "")
+    missing = EXT_RUBY_HALF[lib]
+    return unless missing && missing.call
+    path = "#{STDLIB_DIR}/#{lib}.rb"
+    return log("require '#{lib}': Ruby half missing and #{path} absent") unless File.file?(path)
+    eval(File.read(path), TOPLEVEL_BINDING, path)
+    log("require '#{lib}': Ruby half loaded from #{path}")
+  end
+
   def self.load_rb(path)
     path = path.end_with?(".rb") ? path : path + ".rb"
     path = path.sub(%r{\A\./}, "")
