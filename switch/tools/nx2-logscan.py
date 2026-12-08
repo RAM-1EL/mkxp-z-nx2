@@ -231,6 +231,24 @@ def main():
                 lg = sum(1 for h in hl if h[1] >= h[2])
                 print(f"   à-coups détaillés : {len(hl)}, dont {lg} dans la logique Ruby (voir « slow: ») et "
                       f"{len(hl) - lg} dans Graphics.update (dessin, envoi de textures, swap)")
+        lt = [re.search(r"late: (\d+) in game logic, (\d+) in Graphics.update", l) for l in out]
+        lt = [tuple(map(int, m.groups())) for m in lt if m]
+        if lt:
+            print(f"   images en retard d'une image : {sum(a for a, _ in lt)} dans la logique du jeu, "
+                  f"{sum(b for _, b in lt)} dans Graphics.update")
+            for tag, label in (("late in", "appels moteur"), ("late ruby", "méthodes Ruby (mode profil)")):
+                acc = Counter()
+                for l in out:
+                    m = re.search(tag + r"(?: \(\d+ frames\))?: (.*)", l)
+                    if not m:
+                        continue
+                    for part in m.group(1).split(", "):
+                        mm = re.match(r"(.+?) (?:\d+x )?(\d+) ms$", part)
+                        if mm:
+                            acc[mm.group(1)] += int(mm.group(2))
+                if acc:
+                    print(f"   dans ces images, {label} : " +
+                          ", ".join(f"{k} {v} ms" for k, v in acc.most_common(10)))
         targets = Counter(int(p["tgt"]) for p in perf if p["tgt"])
         print("   cibles du jeu : " + ", ".join(f"{t} fps ({n} fenêtres)" for t, n in sorted(targets.items())))
         for p in sorted(low, key=lambda p: p["fps"] / p["tgt"])[: (None if all_items else LIMIT)]:

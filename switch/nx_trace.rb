@@ -195,6 +195,8 @@ module Graphics
                     (@nx_trace_where || []).join(" < ")[0, 250] + " to " + here.join(" < ")[0, 250])
         NXTrace.log("  gc: #{gcs} GCs, #{(GC.stat(:time) rescue 0) - (@nx_trace_gct || 0)} ms") if gcs > 0
         NXTrace.prof_report(ms)
+      elsif now && @nx_trace_last && now - @nx_trace_last > 1.5 * NXTrace.slow_frame
+        NXTrace.late_collect
       end
       NXTrace.prof_reset
       @nx_trace_where = here
@@ -448,6 +450,11 @@ module NXTrace
     frame = slow_frame
     if d > 1.5 * frame
       @perf_late = (@perf_late || 0) + 1
+      if before - (@perf_prev || before) >= after - before
+        @perf_late_logic = (@perf_late_logic || 0) + 1
+      else
+        @perf_late_upd = (@perf_late_upd || 0) + 1
+      end
       if d > 2.5 * frame
         @perf_hitch = (@perf_hitch || 0) + 1
         if @perf_hitch <= 20
@@ -475,6 +482,9 @@ module NXTrace
                bmp_new - bmp_gone, bmp_new - (@perf_bn || 0), bmp_gone - (@perf_bg || 0)))
     @perf_bn = bmp_new
     @perf_bg = bmp_gone
+    late_report(@perf_late_logic || 0, @perf_late_upd || 0)
+    @perf_late_logic = 0
+    @perf_late_upd = 0
     @perf_late = 0
     @perf_hitch = 0
     @perf_t0 = after
@@ -641,6 +651,39 @@ module NXTrace
     parts = top.map { |k, v| "#{k} #{v[0]}x #{(v[1] * 1000).round} ms" }
     log("  in: #{parts.join(', ')}; measured #{total.round} of #{frame_ms} ms#{pool}") unless parts.empty?
   rescue Exception
+  end
+
+  # Frames late by 1.5 to 2.5 frames (below "slow:"): their engine calls
+  # and, in profile mode, Ruby methods, summed over the 10 s window and
+  # logged with the perf line ("late: ..."), to see what one-frame stutters
+  # have in common.
+  @late_prof = Hash.new { |h, k| h[k] = [0, 0.0] }
+  @late_rprof = Hash.new(0.0)
+  @late_n = 0
+
+  def self.late_collect
+    @late_n += 1
+    @prof.each { |k, v| e = @late_prof[k]; e[0] += v[0]; e[1] += v[1] }
+    @rprof.each { |k, v| @late_rprof[k] += v }
+  rescue Exception
+  end
+
+  def self.late_report(logic_n, upd_n)
+    return if logic_n + upd_n == 0
+    log("late: #{logic_n} in game logic, #{upd_n} in Graphics.update")
+    unless @late_prof.empty?
+      top = @late_prof.sort_by { |_, v| -v[1] }.first(8)
+      log("  late in (#{@late_n} frames): " + top.map { |k, v| "#{k} #{v[0]}x #{(v[1] * 1000).round} ms" }.join(", "))
+    end
+    unless @late_rprof.empty?
+      top = @late_rprof.sort_by { |_, v| -v }.first(12)
+      log("  late ruby: " + top.map { |k, v| "#{k} #{(v * 1000).round} ms" }.join(", "))
+    end
+  rescue Exception
+  ensure
+    @late_prof.clear
+    @late_rprof.clear
+    @late_n = 0
   end
 
   def self.prof_reset
