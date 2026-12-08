@@ -1406,7 +1406,8 @@ end
 # - discord (Reborn's Discord Rich Presence, a Windows .so): a module whose
 #   calls do nothing;
 # - rubygems, which needs rbconfig (absent): Gem::Version alone, from the
-#   game's own stdlib (Reborn compares version strings with it).
+#   game's own stdlib (Reborn compares version strings with it);
+# - io/wait (Tectonic): IO#nread and #ready?, answering that nothing waits.
 #
 # Games that add relative folders to $: (Pokemon Reborn: 'stdlib', 'gems')
 # couldn't load from them: the game's files are under game:/ (nx_gamefs.c),
@@ -1487,6 +1488,7 @@ module NXCompat
          when "socket" then offline_sockets
          when "discord" then discord_stub
          when "rubygems" then gem_version_only
+         when "wait" then name.to_s.sub(/\.rb\z/, "") == "io/wait" && io_wait_stub
          else false
          end
     if ok
@@ -1511,6 +1513,15 @@ module NXCompat
     Object.const_set(:Socket, Class.new(basic))
     ::Socket.define_singleton_method(:gethostname) { "switch" }
     "offline sockets (connections fail as without network)"
+  end
+
+  # io/wait (Pokemon Tectonic's Chasm Cable Club, online battles): only
+  # IO#nread / #ready? are missing from this Ruby (wait_readable is in IO
+  # itself); no socket ever connects here, nothing is waiting to be read.
+  def self.io_wait_stub
+    ::IO.send(:define_method, :nread) { 0 } unless ::IO.method_defined?(:nread)
+    ::IO.send(:define_method, :ready?) { nil } unless ::IO.method_defined?(:ready?)
+    "IO#nread / #ready? (nothing to read)"
   end
 
   def self.discord_stub

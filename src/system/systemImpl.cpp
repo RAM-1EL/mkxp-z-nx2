@@ -49,6 +49,10 @@ std::string systemImpl::getUserName() {
     // The Ruby binding gets the username from the environment loaded
     // with Ruby instead, should fix getting it from WinAPI at some point
     return std::string("unused");
+#elif defined(__SWITCH__)
+    // No USER here: the buffer below was returned uninitialized (garbage
+    // bytes, which broke Pokemon Tectonic's error message regexp).
+    return std::string("Player");
 #else
     char ret[30];
     char *username = getenv("USER");
