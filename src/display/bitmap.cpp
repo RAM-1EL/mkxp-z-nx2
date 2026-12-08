@@ -436,6 +436,11 @@ struct BitmapPrivate
      * (getGLTypes, bindTexture, bindFBO) or dropping the surface. */
     IntRect pendingPx;
     bool hasPendingPx = false;
+    /* set_pixel calls since the CPU copy was last dropped, while there is
+     * none: a long run (a bitmap made with Bitmap.new and drawn pixel by
+     * pixel, Reforged Bronze's title screen fire, 1.5 million calls in 8
+     * minutes) reads the texture back once and goes deferred from then on. */
+    int nxPixelRun = 0;
 
     void deferPixel(int x, int y)
     {
@@ -686,8 +691,10 @@ struct BitmapPrivate
     void onModified(bool freeSurface = true)
     {
 #if NX_DEFER_PIXELS
-        if (freeSurface)
+        if (freeSurface) {
             flushPixels();
+            nxPixelRun = 0;
+        }
 #endif
         if (surface && freeSurface)
         {
@@ -3789,6 +3796,12 @@ void Bitmap::setPixel(Exception &exception, int x, int y, const Color &color)
     };
     
 #if NX_DEFER_PIXELS
+    /* No CPU copy: after enough pixels in a row (64, or one per 256 of the
+     * bitmap so that a big bitmap mixing GPU drawing with a few pixels is
+     * not read back each time), make it, then defer like the others. */
+    if (!p->megaSurface && !p->surface && !p->animation.enabled && !hasHires() &&
+        ++p->nxPixelRun >= std::max(64, width() * height() / 256))
+        createSurface();
     if (!p->megaSurface && p->surface && !p->animation.enabled)
         p->deferPixel(x, y);
     else
