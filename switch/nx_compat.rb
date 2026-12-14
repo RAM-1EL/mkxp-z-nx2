@@ -1858,6 +1858,22 @@ module NXPadKeys
     true
   end
 
+  # Pokemon Empyrean opens its menu with its own Input::MENU, keyboard X
+  # (PSystem_Controls buttonToKey), and asks "quit the game?" on Esc: B sent
+  # Esc, so the menu never opened and B offered to quit. For such a game B
+  # presses X, which its controls also bind to cancel. Decided once the
+  # game's buttonToKey answers (it reads $PokemonSystem, set at the title).
+  def self.cancel_key
+    return @cancel_key if @cancel_key
+    return :ESCAPE unless ::Input.const_defined?(:MENU, false) && ::Input.respond_to?(:buttonToKey)
+    keys = Array(::Input.buttonToKey(::Input::MENU))
+    @cancel_key = keys.include?(0x58) ? :X : :ESCAPE
+    NXCompat.log("B = keyboard X (the game's menu key)") if @cancel_key == :X
+    @cancel_key
+  rescue StandardError
+    :ESCAPE
+  end
+
   def self.merge(states)
     # A game that reads the pad through XInput (Uranium) has it there.
     return states if !states.is_a?(Array) || NXPad.used?
@@ -1867,6 +1883,7 @@ module NXPadKeys
     out = states
     KEYS.each do |btn, key|
       next unless PRESS.call(btn)
+      key = cancel_key if key == :ESCAPE
       out = out.dup if out.equal?(states)
       out[Scancodes::SDL[key]] = true
     end
