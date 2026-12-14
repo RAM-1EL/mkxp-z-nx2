@@ -66,6 +66,7 @@ The app opens on a carousel of your games, with their cover and whether a save e
 | A | play |
 | Y | show the game's next possible cover |
 | + | quit |
+| Touch screen | tap a cover to select it, tap it again to play; swipe to scroll |
 
 Covers are picked from the game's title images. When none fits, the app captures the screen the first time you
 press A in the game (usually on its title screen), or you can choose the current screen as the cover from the
@@ -177,4 +178,6 @@ mkxp-z's libretro core (Ruby as WebAssembly), slower and kept for reference.
   Switch 2.
 - **devkitPro** and its portlibs; **Ruby** (Ruby license / BSD-2-Clause); SDL2, SDL_image, SDL_ttf, PhysFS,
   OpenAL Soft, libsndfile, FreeType, HarfBuzz, pixman and the other libraries mkxp-z uses, under their own licenses.
+- **[mkxp-z for Switch](https://github.com/GQster/mkxp-zSwitchPort)** by GQster and its forks (eonlynx's mkxp-z-nx,
+  C0D-3's Infinite Fusion port): ideas for the loading screen, gentler garbage collection and touch in the game list.
 - The **Pokémon Essentials** community and the creators of the fangames this port was tested with.

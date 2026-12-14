@@ -2025,4 +2025,56 @@ module Kernel
   end
 end
 
+# GC.start without arguments: a full collection that stops the game until it
+# ends. Older Essentials calls it on every map transfer (Scene_Map
+# transfer_player) and battle start, and from its image caches' clear: about
+# 30 ms on a PC for a big game's heap, so 100-190 ms on the Switch. Here it
+# starts the same full collection incrementally, so Ruby spreads the marking
+# and sweeping over the next frames (0.3 ms on the PC). Calls with options
+# keep them. Idea from the mkxp-z-nx Switch port (cache_gc.rb), applied to
+# every GC.start since most games call it themselves.
+module GC
+  class << self
+    unless method_defined?(:nx_full_start)
+      alias_method :nx_full_start, :start
+      def start(*a, **k)
+        return nx_full_start(*a, **k) unless a.empty? && k.empty?
+        nx_full_start(full_mark: true, immediate_mark: false, immediate_sweep: false)
+      end
+    end
+  end
+end
+
+# One "Loading" frame before the game's scripts run. mkxp-z shows a frame only
+# on Graphics.update, so the screen stayed black while a big game compiled its
+# scripts and loaded its data (Empyrean: ~11 s). It stays until the game draws
+# its own. Idea from the mkxp-z-nx Switch port (loading_screen.rb).
+module NXLoading
+  def self.show
+    w, h = Graphics.width, Graphics.height
+    b = Bitmap.new(w, h)
+    b.fill_rect(b.rect, Color.new(14, 16, 24))
+    title = (System.game_title.to_s rescue "").strip
+    title = "" if title.size > 60
+    size = [h / 16, 16].max
+    b.font.bold = true
+    b.font.size = size
+    b.font.color = Color.new(235, 238, 245)
+    b.draw_text(0, h / 2 - size * 2, w, size * 2, title, 1) unless title.empty?
+    b.font.bold = false
+    b.font.size = [size * 3 / 4, 14].max
+    b.font.color = Color.new(150, 156, 175)
+    b.draw_text(0, h / 2, w, size * 2, "Loading...", 1)
+    s = Sprite.new
+    s.bitmap = b
+    s.z = 0x7fffffff
+    Graphics.update
+    s.dispose
+    b.dispose
+  rescue StandardError => e
+    NXCompat.log("loading screen: #{e.class}: #{e.message}")
+  end
+end
+NXLoading.show
+
 NXCompat.log("loaded")

@@ -989,11 +989,60 @@ static int nxPickGame(const char *argv0, char **names, size_t count)
         }
     };
 
+    /* Touch: tap a cover to select it, tap the selected one to play; drag
+     * sideways to scroll (one game per tile step). Same layout as the
+     * carousel drawn below. Idea from the mkxp-z-nx Switch port. */
+    const float tSmall = 0.66f, tGap = px(46), tCy = px(455);
+    const float tStep1 = tileW / 2.f + tGap + tileW * tSmall / 2.f, tStep2 = tileW * tSmall + tGap;
+    auto tileAt = [&](float x, float y) {
+        int best = -1;
+        float bestD = 1e9f;
+        for (int i = std::max(0, (int)scroll - 4); i <= std::min(N - 1, (int)scroll + 5); i++) {
+            float d = i - scroll, ad = std::fabs(d), kk = std::min(ad, 1.f);
+            float off = ad <= 1 ? ad * tStep1 : tStep1 + (ad - 1) * tStep2;
+            float cx = W / 2.f + (d < 0 ? -off : off);
+            float sc = 1 - (1 - tSmall) * kk;
+            if (std::fabs(x - cx) <= tileW * sc / 2 && std::fabs(y - tCy) <= tileH * sc / 2 && ad < bestD) {
+                best = i;
+                bestD = ad;
+            }
+        }
+        return best;
+    };
+    bool touching = false, dragged = false;
+    float touchX0 = 0, touchY0 = 0;
+    int touchSel0 = 0;
+    const float touchSlop = px(28);
+
     while (true) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT)
                 result = -1;
+            else if (e.type == SDL_FINGERDOWN && !launchAt && !touching) {
+                touching = true;
+                dragged = false;
+                touchX0 = e.tfinger.x * W;
+                touchY0 = e.tfinger.y * H;
+                touchSel0 = sel;
+            } else if (e.type == SDL_FINGERMOTION && touching && !launchAt) {
+                float dx = e.tfinger.x * W - touchX0;
+                if (!dragged && std::fabs(dx) > touchSlop)
+                    dragged = true;
+                if (dragged)
+                    changeSel(touchSel0 - (int)lroundf(dx / tStep2));
+            } else if (e.type == SDL_FINGERUP && touching) {
+                touching = false;
+                if (!dragged && !launchAt) {
+                    int t = tileAt(e.tfinger.x * W, e.tfinger.y * H);
+                    if (t >= 0 && t == sel && std::fabs(scroll - sel) < 0.2f) {
+                        result = sel;
+                        launchAt = SDL_GetTicks();
+                    } else if (t >= 0) {
+                        changeSel(t);
+                    }
+                }
+            }
             else if (e.type == SDL_JOYBUTTONDOWN && !launchAt) {
                 int b = e.jbutton.button;
                 if (b == NX_A) {
