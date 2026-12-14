@@ -47,9 +47,9 @@ mkxp-z NX2 $VER - RPG Maker XP / VX / VX Ace games on the Nintendo Switch 2 (kai
 2. Put your games in sdmc:/mkxp/games/ (see the text file there).
 3. Start mkxp-z NX2 from the homebrew menu.
 
-Guide, controls, settings, tested games, bug reports: see switch/README.md and
-switch/GAMES.md in the project's repository. Source code: GPL-2.0, same
-repository.
+Games that work and bug reports: the project's front page. Full guide
+(controls, settings, saves): switch/README.md in the repository.
+Source code: GPL-2.0, same repository.
 
 1. Copiez les dossiers "switch" et "mkxp" à la racine de la carte SD.
 2. Mettez vos jeux dans sdmc:/mkxp/games/ (voir le fichier texte dedans).

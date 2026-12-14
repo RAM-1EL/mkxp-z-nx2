@@ -6,7 +6,7 @@ mkxp-z NX2 is an unofficial port of [mkxp-z](https://github.com/mkxp-z/mkxp-z), 
 that many fangames already ship with on PC. It runs on the Switch 2 itself: native Ruby 3.3 with YJIT (Ruby's JIT
 compiler, through kaiHEN's JIT support), OpenGL ES rendering, and a game list made for the console.
 
-> **Status: beta.** Many games are playable, others are untested. See [GAMES.md](GAMES.md),
+> **Status: beta.** Many games are playable, others are untested. See the [games list](/.github/README.md#games-that-work),
 > and please report what you find (see [Reporting a bug](#reporting-a-bug)).
 
 This project is not affiliated with mkxp-z's authors, Nintendo, Game Freak, The Pokémon Company, Enterbrain or
