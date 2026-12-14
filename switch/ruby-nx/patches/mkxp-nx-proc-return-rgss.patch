@@ -1,0 +1,46 @@
+--- a/vm_insnhelper.c
++++ b/vm_insnhelper.c
+@@ -1765,6 +1765,43 @@
+         }
+         target_lep = ep;
+ 
++#if defined(__wasi__) || defined(__SWITCH__)
++        /*
++         * mkxp-z NX, RGSS compatibility: in Ruby 1.8 (RPG Maker XP), `proc`
++         * made lambdas, so `return` in a proc written at the top level of a
++         * script left only the proc. Ruby 3 returns from the method that
++         * loaded the script instead (or raises LocalJumpError): Pokemon
++         * Essentials' event handlers do `return` in such procs, and games
++         * that load their scripts from a method (Xenoverse) silently ended.
++         * When the block is outside any def, class or lambda, return from
++         * its outermost block, as a lambda would.
++         */
++        if (target_ep == NULL && !VM_ENV_LOCAL_P(current_ep) && VM_FRAME_RUBYFRAME_P(reg_cfp)) {
++            const rb_iseq_t *is = reg_cfp->iseq;
++            const VALUE *lex_ep = current_ep, *block_ep = NULL;
++            enum rb_iseq_type t = ISEQ_BODY(is)->type;
++            while (t == ISEQ_TYPE_BLOCK || t == ISEQ_TYPE_RESCUE || t == ISEQ_TYPE_ENSURE) {
++                if (t == ISEQ_TYPE_BLOCK) block_ep = lex_ep;
++                if (!(is = ISEQ_BODY(is)->parent_iseq) || VM_ENV_LOCAL_P(lex_ep)) {
++                    is = NULL;
++                    break;
++                }
++                lex_ep = VM_ENV_PREV_EP(lex_ep);
++                t = ISEQ_BODY(is)->type;
++            }
++            if (is && block_ep && (t == ISEQ_TYPE_TOP || t == ISEQ_TYPE_MAIN || t == ISEQ_TYPE_EVAL)) {
++                rb_control_frame_t *cfp = reg_cfp;
++                while (cfp < eocfp) {
++                    if (cfp->ep == block_ep) {
++                        escape_cfp = cfp;
++                        goto valid_return;
++                    }
++                    cfp = RUBY_VM_PREVIOUS_CONTROL_FRAME(cfp);
++                }
++            }
++        }
++#endif
++
+         while (escape_cfp < eocfp) {
+             const VALUE *lep = VM_CF_LEP(escape_cfp);
+ 

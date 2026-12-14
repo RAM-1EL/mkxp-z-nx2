@@ -49,7 +49,7 @@ class Dir_ < Source
   def initialize(root)
     @root = root
     @label = root
-    # One find call: a stat per file is slow on a Windows drive (/mnt/z).
+    # One find call: a stat per file is slow on a Windows drive (/mnt/...).
     out, st = Open3.capture2("find", root, "-type", "f", "-printf", "%P\t%s\n")
     abort "find a échoué sur #{root}" unless st.success?
     @sizes = out.split("\n").to_h { |l| n, z = l.split("\t"); [n, z.to_i] }

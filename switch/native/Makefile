@@ -7,14 +7,15 @@ $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/de
 endif
 TOPDIR ?= $(CURDIR)
 include $(DEVKITPRO)/libounce/switch2_rules
-NAND_GUARD	?=	$(HOME)/kaihen-ports/tools/nand-guard.sh
+NAND_GUARD	?=	$(abspath $(CURDIR)/../tools/nand-guard.sh)
 
 APP_TITLE	:=	mkxp-z NX2
-APP_AUTHOR	:=	mkxp-z, port Switch 2
+APP_AUTHOR	:=	RAMIEL
 APP_VERSION	:=	0.2.0
 
 MKXP_BUILD	?=	$(TOPDIR)/../../build-switch2-native
-RUBY_NX		?=	$(HOME)/kaihen-ports/ruby-nx/prefix
+# Ruby + YJIT built by switch/ruby-nx (build-ruby.sh, then install-prefix.sh)
+RUBY_NX		?=	$(abspath $(CURDIR)/../ruby-nx/prefix)
 TARGET		:=	mkxp-z-nx2
 BUILD		:=	build
 

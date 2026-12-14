@@ -3,7 +3,7 @@
 
     switch/tools/nx2-logscan.py [dossier] [--prev] [--all]
 
-Le dossier (par défaut le Bureau Windows) contient mkxp.log et mkxp-err.log,
+Le dossier (par défaut $NX2_LOG_DIR, sinon le dossier courant) contient mkxp.log et mkxp-err.log,
 copiés depuis sdmc:/mkxp/logs/. --prev lit mkxp-prev.log / mkxp-err-prev.log
 (la session d'avant). --all affiche chaque entrée au lieu des 15 premières.
 Les sections perf, lenteurs de lecture, polices et exceptions demandent
@@ -14,7 +14,8 @@ import re
 import sys
 from collections import Counter, OrderedDict
 
-DEFAULT_DIR = "."
+# Default folder: $NX2_LOG_DIR, else the current folder
+DEFAULT_DIR = os.environ.get("NX2_LOG_DIR", ".")
 LIMIT = 15
 
 # Lignes de mkxp-err.log qui ne sont pas des problèmes (bruit connu).

@@ -1,0 +1,272 @@
+diff --git a/include/ruby/thread_native.h b/include/ruby/thread_native.h
+index 8217a67..3874d85 100644
+--- a/include/ruby/thread_native.h
++++ b/include/ruby/thread_native.h
+@@ -42,7 +42,7 @@ typedef pthread_t rb_nativethread_id_t;
+ typedef pthread_mutex_t rb_nativethread_lock_t;
+ typedef pthread_cond_t rb_nativethread_cond_t;
+ 
+-#elif defined(__wasi__) // no-thread platforms
++#elif defined(__wasi__) || defined(__SWITCH__) // no-thread platforms
+ 
+ typedef struct rb_nativethread_id_t *rb_nativethread_id_t;
+ typedef struct rb_nativethread_lock_t *rb_nativethread_lock_t;
+diff --git a/ractor_core.h b/ractor_core.h
+index e607cf5..13338c7 100644
+--- a/ractor_core.h
++++ b/ractor_core.h
+@@ -315,7 +315,7 @@ rb_ractor_set_current_ec_(rb_ractor_t *cr, rb_execution_context_t *ec, const cha
+ {
+ #ifdef RB_THREAD_LOCAL_SPECIFIER
+ 
+-# if defined(__arm64__) || defined(__aarch64__)
++# if (defined(__arm64__) || defined(__aarch64__)) && !defined(RUBY_THREAD_NONE_H)
+     rb_current_ec_set(ec);
+ # else
+     ruby_current_ec = ec;
+diff --git a/thread_none.c b/thread_none.c
+index d3b5331..cc0f14d 100644
+--- a/thread_none.c
++++ b/thread_none.c
+@@ -151,6 +151,18 @@ native_thread_init_stack(rb_thread_t *th)
+ {
+ #if defined(__wasm__) && !defined(__EMSCRIPTEN__)
+     th->ec->machine.stack_start = (VALUE *)rb_wasm_stack_get_base();
++#elif defined(__SWITCH__)
++#include <pthread.h>
++    /* Switch (ruby-nx): the GC scans the machine stack from stack_start; left
++     * at 0 it scanned nothing and freed objects held only by C locals. The
++     * thread's stack comes from libounce (compat/nx_compat.c). */
++    {
++        extern void *pthread_get_stackaddr_np(pthread_t);
++        extern size_t pthread_get_stacksize_np(pthread_t);
++        size_t size = pthread_get_stacksize_np(pthread_self());
++        th->ec->machine.stack_start = (VALUE *)pthread_get_stackaddr_np(pthread_self());
++        th->ec->machine.stack_maxsize = size - size / 8; /* room for C below Ruby's checks */
++    }
+ #endif
+     return 0; // success
+ }
+diff --git a/vm_core.h b/vm_core.h
+index c29791a..4610684 100644
+--- a/vm_core.h
++++ b/vm_core.h
+@@ -1930,7 +1930,7 @@ static inline rb_execution_context_t *
+ rb_current_execution_context(bool expect_ec)
+ {
+ #ifdef RB_THREAD_LOCAL_SPECIFIER
+-  #if defined(__arm64__) || defined(__aarch64__)
++  #if (defined(__arm64__) || defined(__aarch64__)) && !defined(RUBY_THREAD_NONE_H)
+     rb_execution_context_t *ec = rb_current_ec();
+   #else
+     rb_execution_context_t *ec = ruby_current_ec;
+diff --git a/yjit.c b/yjit.c
+index cf6d810..becc826 100644
+--- a/yjit.c
++++ b/yjit.c
+@@ -76,6 +76,88 @@ STATIC_ASSERT(pointer_tagging_scheme, USE_FLONUM);
+ // The "_yjit_" part is for trying to be informative. We might want different
+ // suffixes for symbols meant for Rust and symbols meant for broader CRuby.
+ 
++#ifdef __SWITCH__
++/*
++ * Switch 2 under kaiHEN: no memory is both writable and executable. libounce's
++ * Jit (with kaiHEN's kaihen-jit.o) gives an executable view and a writable
++ * staging copy. YJIT computes code addresses in the view and writes at
++ * rb_yjit_write_delta from them, in the copy (virtualmem.rs). The pages written
++ * since the last publish are copied into the view when YJIT makes its code
++ * executable, which also invalidates the instruction cache.
++ */
++#include <switch.h>
++#include <kaihen.h>
++
++ptrdiff_t rb_yjit_write_delta;
++static Jit yjit_nx_jit;
++static uint8_t *yjit_nx_rx;
++/* Pages written since the last publish (one byte each), and the span they
++ * lie in. Only these are published: YJIT often patches an old block far
++ * from the code it is writing, and one range covering both copied all the
++ * code in between (up to the whole 16 MB). */
++#define YJIT_NX_PAGE 4096
++#define YJIT_NX_MAX_RANGES 64
++static uint8_t *yjit_nx_dirty_pages;
++static size_t yjit_nx_page_count;
++static size_t yjit_nx_dirty_lo = SIZE_MAX, yjit_nx_dirty_hi; /* pages [lo, hi) */
++
++static void
++yjit_nx_dirty(const void *start, size_t size)
++{
++    if (!size || !yjit_nx_dirty_pages) return;
++    uintptr_t off = (uintptr_t)start - (uintptr_t)yjit_nx_rx;
++    size_t first = off / YJIT_NX_PAGE, end = (off + size + YJIT_NX_PAGE - 1) / YJIT_NX_PAGE;
++    if (end > yjit_nx_page_count) end = yjit_nx_page_count;
++    for (size_t i = first; i < end; i++) yjit_nx_dirty_pages[i] = 1;
++    if (first < yjit_nx_dirty_lo) yjit_nx_dirty_lo = first;
++    if (end > yjit_nx_dirty_hi) yjit_nx_dirty_hi = end;
++}
++
++bool
++rb_yjit_mark_writable(void *mem_block, uint32_t mem_size)
++{
++    yjit_nx_dirty(mem_block, mem_size);
++    return true;
++}
++
++void
++rb_yjit_mark_executable(void *mem_block, uint32_t mem_size)
++{
++    (void)mem_block; (void)mem_size;
++    if (yjit_nx_dirty_lo >= yjit_nx_dirty_hi) return;
++    KaihenJitRange ranges[YJIT_NX_MAX_RANGES];
++    size_t n = 0;
++    for (size_t i = yjit_nx_dirty_lo; i < yjit_nx_dirty_hi;) {
++        if (!yjit_nx_dirty_pages[i]) { i++; continue; }
++        size_t j = i;
++        while (j < yjit_nx_dirty_hi && yjit_nx_dirty_pages[j]) yjit_nx_dirty_pages[j++] = 0;
++        if (n < YJIT_NX_MAX_RANGES) {
++            ranges[n].offset = i * YJIT_NX_PAGE;
++            ranges[n].size = (j - i) * YJIT_NX_PAGE;
++            n++;
++        } else {
++            /* Too many runs: the last range grows to cover this one */
++            ranges[n - 1].size = j * YJIT_NX_PAGE - ranges[n - 1].offset;
++        }
++        i = j;
++    }
++    yjit_nx_dirty_lo = SIZE_MAX;
++    yjit_nx_dirty_hi = 0;
++    Result rc = kaihenJitPublishRanges(&yjit_nx_jit, ranges, n);
++    if (R_FAILED(rc)) {
++        rb_bug("yjit: publishing %lu code ranges failed: 0x%x", (unsigned long)n, rc);
++    }
++}
++
++bool
++rb_yjit_mark_unused(void *mem_block, uint32_t mem_size)
++{
++    (void)mem_block; (void)mem_size;
++    return true;
++}
++#else
++ptrdiff_t rb_yjit_write_delta;
++
+ bool
+ rb_yjit_mark_writable(void *mem_block, uint32_t mem_size)
+ {
+@@ -109,6 +191,7 @@ rb_yjit_mark_unused(void *mem_block, uint32_t mem_size)
+     // We also call this on Linux to avoid executing unused pages.
+     return mprotect(mem_block, mem_size, PROT_NONE) == 0;
+ }
++#endif /* __SWITCH__ */
+ 
+ long
+ rb_yjit_array_len(VALUE a)
+@@ -120,6 +203,11 @@ rb_yjit_array_len(VALUE a)
+ void
+ rb_yjit_icache_invalidate(void *start, void *end)
+ {
++#ifdef __SWITCH__
++    // Published, with the instruction cache, by rb_yjit_mark_executable.
++    yjit_nx_dirty(start, (uint8_t *)end - (uint8_t *)start);
++    return;
++#endif
+     // Clear/invalidate the instruction cache. Compiles to nothing on x86_64
+     // but required on ARM before running freshly written code.
+     // On Darwin it's the same as calling sys_icache_invalidate().
+@@ -266,7 +354,23 @@ align_ptr(uint8_t *ptr, uint32_t multiple)
+ uint8_t *
+ rb_yjit_reserve_addr_space(uint32_t mem_size)
+ {
+-#ifndef _WIN32
++#ifdef __SWITCH__
++    Result rc = jitCreate(&yjit_nx_jit, mem_size);
++    if (R_FAILED(rc)) {
++        rb_bug("yjit: jitCreate(%u bytes) failed: 0x%x", mem_size, rc);
++    }
++    if (jitGetRwAddr(&yjit_nx_jit) == yjit_nx_jit.src_addr) {
++        rb_bug("yjit: no kaiHEN JIT alias (is kaihen-jit.o linked?)");
++    }
++    yjit_nx_rx = jitGetRxAddr(&yjit_nx_jit);
++    rb_yjit_write_delta = (uint8_t *)jitGetRwAddr(&yjit_nx_jit) - yjit_nx_rx;
++    yjit_nx_page_count = (mem_size + YJIT_NX_PAGE - 1) / YJIT_NX_PAGE;
++    yjit_nx_dirty_pages = calloc(yjit_nx_page_count, 1);
++    if (!yjit_nx_dirty_pages) {
++        rb_bug("yjit: no memory for the dirty page map");
++    }
++    return yjit_nx_rx;
++#elif !defined(_WIN32)
+     uint8_t *mem_block;
+ 
+     // On Linux
+diff --git a/yjit/src/core.rs b/yjit/src/core.rs
+index a13d3c1..bcc834e 100644
+--- a/yjit/src/core.rs
++++ b/yjit/src/core.rs
+@@ -1234,7 +1234,7 @@ pub extern "C" fn rb_yjit_iseq_mark(payload: *mut c_void) {
+ 
+                 // SAFETY: these point to YJIT's code buffer
+                 unsafe {
+-                    let object = value_address.read_unaligned();
++                    let object = crate::virtualmem::code_read_ptr(value_address).read_unaligned();
+                     rb_gc_mark_movable(object);
+                 };
+             }
+@@ -1340,7 +1340,7 @@ pub extern "C" fn rb_yjit_iseq_update_references(payload: *mut c_void) {
+                 let value_ptr = value_ptr as *mut VALUE;
+ 
+                 // SAFETY: these point to YJIT's code buffer
+-                let object = unsafe { value_ptr.read_unaligned() };
++                let object = unsafe { crate::virtualmem::code_read_ptr(value_ptr as *const VALUE).read_unaligned() };
+                 let new_addr = unsafe { rb_gc_location(object) };
+ 
+                 // Only write when the VALUE moves, to be copy-on-write friendly.
+@@ -1534,7 +1534,7 @@ unsafe fn add_block_version(blockref: BlockRef, cb: &CodeBlock) {
+         // Creating an unaligned pointer is well defined unlike in C.
+         let value_address: *const VALUE = value_address.cast();
+ 
+-        let object = unsafe { value_address.read_unaligned() };
++        let object = unsafe { crate::virtualmem::code_read_ptr(value_address).read_unaligned() };
+         obj_written!(iseq, object);
+     }
+ 
+diff --git a/yjit/src/virtualmem.rs b/yjit/src/virtualmem.rs
+index f3c0cee..615b26f 100644
+--- a/yjit/src/virtualmem.rs
++++ b/yjit/src/virtualmem.rs
+@@ -214,8 +214,10 @@ impl<A: Allocator> VirtualMemory<A> {
+             }
+         }
+ 
+-        // We have permission to write if we get here
+-        unsafe { raw.write(byte) };
++        // We have permission to write if we get here.
++        // Switch (kaiHEN): code runs from an executable view and is written
++        // to a staging copy at a fixed distance from it (0 elsewhere).
++        unsafe { raw.wrapping_offset(rb_yjit_write_delta).write(byte) };
+ 
+         Ok(())
+     }
+@@ -250,6 +252,23 @@ impl<A: Allocator> VirtualMemory<A> {
+     }
+ }
+ 
++#[cfg(not(test))]
++extern "C" {
++    /// Distance from where code runs to where it is written (yjit.c).
++    static rb_yjit_write_delta: isize;
++}
++#[cfg(test)]
++#[allow(non_upper_case_globals)]
++static rb_yjit_write_delta: isize = 0;
++
++/// Switch (kaiHEN): where to read the code at `ptr` (an address in the
++/// executable view). The writable copy is always current; the view only
++/// gets code when it is published (mark_all_executable), so reading it
++/// right after a write (GC marking, write barriers) sees stale bytes.
++pub fn code_read_ptr<T>(ptr: *const T) -> *const T {
++    unsafe { ptr.cast::<u8>().wrapping_offset(rb_yjit_write_delta).cast() }
++}
++
+ /// Something that could provide a base pointer to compute a raw pointer from a [CodePtr].
+ pub trait CodePtrBase {
+     fn base_ptr(&self) -> NonNull<u8>;

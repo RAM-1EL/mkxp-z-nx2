@@ -88,3 +88,6 @@ DerivedData/
 /switch/native/build/
 /switch/native/*.elf
 /switch/native/*.nro
+
+# mkxp-z NX2 release zips (switch/tools/make-release.sh)
+/dist/

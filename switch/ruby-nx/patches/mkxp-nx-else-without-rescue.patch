@@ -1,0 +1,14 @@
+--- a/parse.y
++++ b/parse.y
+@@ -2277,7 +2277,10 @@
+                   opt_rescue
+                   k_else
+                     {
+-                        if (!$opt_rescue) yyerror1(&@k_else, "else without rescue is useless");
++                        /* mkxp-z NX: a warning again, as up to Ruby 2.5, for RGSS-era scripts
++                         * (Xenoverse's 700_OnlineBattles.rb); new_bodystmt runs the else
++                         * body after the main one. */
++                        if (!$opt_rescue) rb_warn0L(@k_else.beg_pos.lineno, "else without rescue is useless");
+                         next_rescue_context(&p->ctxt, &$ctxt, after_else);
+                     }
+                   compstmt[elsebody]

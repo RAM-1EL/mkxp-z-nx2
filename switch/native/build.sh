@@ -5,10 +5,13 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$(dirname "$HERE")")"
-TOOLS="$HOME/kaihen-ports/tools"
-RUBY_NX="$HOME/kaihen-ports/ruby-nx/prefix"
-export PATH="$TOOLS/venv/bin:/opt/devkitpro/tools/bin:/opt/devkitpro/devkitA64/bin:/usr/local/bin:/usr/bin:/bin"
-export DEVKITPRO=/opt/devkitpro
+# Ruby + YJIT from switch/ruby-nx (see its README); meson from $MESON_VENV
+# (a Python venv) when meson is not on the PATH.
+RUBY_NX="${RUBY_NX:-$REPO/switch/ruby-nx/prefix}"
+export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
+export PATH="$DEVKITPRO/tools/bin:$DEVKITPRO/devkitA64/bin:/usr/local/bin:/usr/bin:/bin"
+VENV="${MESON_VENV:-$HOME/kaihen-ports/tools/venv}"
+[ -d "$VENV/bin" ] && export PATH="$VENV/bin:$PATH"
 OUT="$REPO/build-switch2-native"
 
 lib() {

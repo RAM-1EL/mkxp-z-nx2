@@ -1,3 +1,10 @@
+> ## mkxp-z NX2: this fork runs mkxp-z on the Nintendo Switch 2 (kaiHEN)
+>
+> RPG Maker XP / VX / VX Ace games and Pokémon fangames on a Switch 2 running kaiHEN: install guide, controls,
+> settings and building in **[switch/README.md](switch/README.md)**, tested games in
+> **[switch/GAMES.md](switch/GAMES.md)**. Unofficial: please report problems with the Switch port here, not to
+> mkxp-z's team. The original mkxp-z README follows.
+
 # mkxp-z
 
 <p align="center"><b>
