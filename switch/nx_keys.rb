@@ -19,10 +19,10 @@ module NXKeys
     ["NX_COVER"], # not a key: this screen as the game's cover (NXCover)
     ["NX_QUIT"], # not a key: back to the game list (asks first)
   ]
-  LABELS = { "Escape" => "Esc", "Return" => "Entrée", "Space" => "Espace",
-             "Backspace" => "Retour", "Delete" => "Suppr", "Left Shift" => "Maj",
-             "Left Ctrl" => "Ctrl", "Left Alt" => "Alt", "Insert" => "Inser",
-             "Home" => "Début", "End" => "Fin" }
+  LABELS = { "Escape" => "Esc", "Return" => "Enter", "Space" => "Space",
+             "Backspace" => "Bksp", "Delete" => "Del", "Left Shift" => "Shift",
+             "Left Ctrl" => "Ctrl", "Left Alt" => "Alt", "Insert" => "Ins",
+             "Home" => "Home", "End" => "End" }
 
   IN_UPDATE = Input.method(:update)
   IN_TRIGGER = Input.method(:trigger?)
@@ -40,7 +40,7 @@ module NXKeys
     @open
   end
 
-  ACTIONS = ["Envoyer au jeu", "Assigner à un bouton", "Annuler"]
+  ACTIONS = ["Send to the game", "Assign to a button", "Cancel"]
 
   def self.run(update)
     @open = true
@@ -70,7 +70,7 @@ module NXKeys
         if IN_TRIGGER.call(K_BACK) then break
         elsif IN_TRIGGER.call(K_OK) && key == "NX_FPS"
           NXFps.on = !NXFps.on
-          @msg = NXFps.on ? "Compteur FPS affiché (en haut à gauche)" : "Compteur FPS masqué"
+          @msg = NXFps.on ? "FPS counter shown (top left)" : "FPS counter hidden"
         elsif IN_TRIGGER.call(K_OK) && key == "NX_QUIT"
           @mode = :quit
         elsif IN_TRIGGER.call(K_OK) && key == "NX_COVER"
@@ -103,7 +103,7 @@ module NXKeys
             quit = true
             break
           end
-          @msg = "Impossible de revenir au menu (lancé sans hbmenu ?)"
+          @msg = "Cannot go back to the game list (not started from hbmenu?)"
           @mode = :grid
         else
           redraw = false
@@ -113,11 +113,11 @@ module NXKeys
           old = NX2.bindings.find { |b, _| b.casecmp(button) == 0 }
           if old && old[1].casecmp(key) == 0
             NX2.bind(button, nil)
-            @msg = "#{bname(button)} : touche #{label(key)} retirée"
+            @msg = "#{bname(button)}: key #{label(key)} removed"
           elsif NX2.bind(button, key)
-            @msg = "#{bname(button)} = #{label(key)} (enregistré pour ce jeu)"
+            @msg = "#{bname(button)} = #{label(key)} (saved for this game)"
           elsif NX2.bindings.any? { |b, k| b.casecmp(button) == 0 && k.casecmp(key) == 0 }
-            @msg = "#{bname(button)} = #{label(key)} (pas enregistré : config.ini illisible)"
+            @msg = "#{bname(button)} = #{label(key)} (not saved: cannot read config.ini)"
           else
             @msg = "Impossible d'assigner #{bname(button)}"
           end
@@ -174,9 +174,9 @@ module NXKeys
   end
 
   def self.label(k)
-    return (NXFps.on ? "Compteur FPS : affiché" : "Compteur FPS : masqué") if k == "NX_FPS"
-    return "Image du jeu dans le menu de départ : cet écran" if k == "NX_COVER"
-    return "Retour au menu des jeux" if k == "NX_QUIT"
+    return (NXFps.on ? "FPS counter: shown" : "FPS counter: hidden") if k == "NX_FPS"
+    return "Use this screen as the game's cover" if k == "NX_COVER"
+    return "Back to the game list" if k == "NX_QUIT"
     LABELS[k] || k
   end
 
@@ -199,7 +199,7 @@ module NXKeys
     top = (h - (KEYS.size + 4) * (ch + gap)) / 2 + ch
     tw = w - pad * 2
     font(b, ch * 0.5, true, Color.new(235, 238, 245))
-    b.draw_text(pad, top - ch - gap, tw, ch, "Touches du clavier", 1)
+    b.draw_text(pad, top - ch - gap, tw, ch, "Keyboard keys", 1)
     KEYS.each_with_index do |row, r|
       row.each_with_index do |key, c|
         x = pad + c * (cw + gap)
@@ -221,10 +221,10 @@ module NXKeys
     end
     y = top + KEYS.size * (ch + gap) + gap
     font(b, ch * 0.36, false, Color.new(170, 178, 196))
-    b.draw_text(pad, y, tw, ch, "A : choisir      B : fermer", 1)
+    b.draw_text(pad, y, tw, ch, "A: select      B: close", 1)
     binds = NX2.bindings.map { |bt, k| "#{bname(bt)} = #{label(k)}" }
     font(b, ch * 0.36, false, Color.new(150, 200, 255))
-    b.draw_text(pad, y + ch, tw, ch, binds.empty? ? "Aucun bouton assigné pour ce jeu" : "Ce jeu : " + binds.join("   "), 1)
+    b.draw_text(pad, y + ch, tw, ch, binds.empty? ? "No button assigned for this game" : "This game: " + binds.join("   "), 1)
     if @msg
       font(b, ch * 0.36, true, Color.new(140, 230, 160))
       b.draw_text(pad, y + ch * 2, tw, ch, @msg, 1)
@@ -239,7 +239,7 @@ module NXKeys
       b.fill_rect(bx - 2, by - 2, bw + 4, bh + 4, Color.new(90, 150, 255))
       b.fill_rect(bx, by, bw, bh, Color.new(20, 24, 36))
       font(b, ch * 0.42, true, Color.new(235, 238, 245))
-      b.draw_text(bx, by, bw, ch, "Touche #{label(key)}", 1)
+      b.draw_text(bx, by, bw, ch, "Key #{label(key)}", 1)
       ACTIONS.each_with_index do |t, i|
         yy = by + (i + 1) * (ch + gap)
         sel = i == @act
@@ -255,11 +255,11 @@ module NXKeys
       b.fill_rect(bx - 2, by - 2, bw + 4, bh + 4, Color.new(230, 120, 90))
       b.fill_rect(bx, by, bw, bh, Color.new(20, 24, 36))
       font(b, ch * 0.42, true, Color.new(235, 238, 245))
-      b.draw_text(bx, by, bw, ch, "Revenir au menu des jeux ?", 1)
+      b.draw_text(bx, by, bw, ch, "Back to the game list?", 1)
       font(b, ch * 0.34, false, Color.new(255, 200, 180))
-      b.draw_text(bx, by + ch, bw, ch, "Ce qui n'est pas sauvegardé sera perdu", 1)
+      b.draw_text(bx, by + ch, bw, ch, "Unsaved progress will be lost", 1)
       font(b, ch * 0.34, false, Color.new(200, 206, 220))
-      b.draw_text(bx, by + ch * 2, bw, ch, "A : revenir au menu      B : annuler", 1)
+      b.draw_text(bx, by + ch * 2, bw, ch, "A: game list      B: cancel", 1)
     when :capture
       bw = [w * 3 / 4, cw * 9].max
       bh = ch * 3
@@ -268,10 +268,10 @@ module NXKeys
       b.fill_rect(bx - 2, by - 2, bw + 4, bh + 4, Color.new(90, 150, 255))
       b.fill_rect(bx, by, bw, bh, Color.new(20, 24, 36))
       font(b, ch * 0.42, true, Color.new(235, 238, 245))
-      b.draw_text(bx, by, bw, ch, "Appuie sur le bouton qui enverra #{label(key)}", 1)
+      b.draw_text(bx, by, bw, ch, "Press the button that will send #{label(key)}", 1)
       font(b, ch * 0.34, false, Color.new(200, 206, 220))
       b.draw_text(bx, by + ch, bw, ch, "L, R, ZL, ZR, X, Y, +, sticks", 1)
-      b.draw_text(bx, by + ch * 2, bw, ch, "B : annuler   (même bouton + même touche = retirer)", 1)
+      b.draw_text(bx, by + ch * 2, bw, ch, "B: cancel   (same button + same key = remove)", 1)
     end
   end
 end

@@ -10,7 +10,7 @@
  *   1. the image chosen with Y (sdmc:/mkxp/system/nx2/covers/<game>.pick);
  *   2. a capture of the game's own screen (covers/<game>.png), taken by
  *      switch/nx_keys.rb at the first A press on the title screen, or from
- *      the in-game key menu ("Image du jeu : cet écran");
+ *      the in-game key menu ("Use this screen as the game's cover");
  *   3. the best image of the game's Graphics/Titles (see score()): many games
  *      keep Pokémon Essentials' sample images there (credits, near-black
  *      splashes, a sample title.png), recognised by their pixels, and compose
@@ -810,7 +810,7 @@ struct Game {
     std::string file;  // entry in sdmc:/mkxp/games
     std::string base;  // without .mkxpz / .zip
     std::string title; // Game.ini Title, or the file name
-    std::string kind;  // "Archive .mkxpz", "Dossier"...
+    std::string kind;  // "Archive .mkxpz", "Folder"...
     bool save = false;
     bool loaded = false;
     SDL_Texture *tex = nullptr, *blur = nullptr;
@@ -842,8 +842,8 @@ static int nxPickGame(const char *argv0, char **names, size_t count)
         g.title = g.base;
         std::string ext = lower(g.file.substr(g.file.find_last_of('.') == std::string::npos ? g.file.size()
                                                                                              : g.file.find_last_of('.')));
-        g.kind = ext == ".mkxpz" ? "Archive .mkxpz" : ext == ".zip" ? "Archive .zip" : "Dossier";
-        if (g.kind != "Dossier") {
+        g.kind = ext == ".mkxpz" ? "Archive .mkxpz" : ext == ".zip" ? "Archive .zip" : "Folder";
+        if (g.kind != "Folder") {
             std::string saves = "sdmc:/mkxp/saves/" + g.base;
             if (DIR *d = opendir(saves.c_str())) {
                 struct dirent *e;
@@ -1018,10 +1018,10 @@ static int nxPickGame(const char *argv0, char **names, size_t count)
                         SDL_UnlockMutex(sh.mtx);
                         char buf[64];
                         snprintf(buf, sizeof(buf), "Image %d / %d", (int)k + 1, (int)g.cands.size());
-                        toast = g.cur == "@capture" ? std::string(buf) + " : capture du jeu" : buf;
+                        toast = g.cur == "@capture" ? std::string(buf) + ": in-game capture" : buf;
                     } else {
-                        toast = g.loaded ? "Pas d'autre image : lance le jeu, l'écran titre sera capturé"
-                                         : "Chargement...";
+                        toast = g.loaded ? "No other image: start the game, its title screen will be captured"
+                                         : "Loading...";
                     }
                     toastAt = SDL_GetTicks();
                 }
@@ -1201,7 +1201,7 @@ static int nxPickGame(const char *argv0, char **names, size_t count)
         TTF_Font *ft = tx.size(fTitle, g.title).x <= maxw ? fTitle : fTitleS;
         tx.draw(ft, g.title, W / 2, textY, {255, 255, 255, 255}, 1, 255, maxw);
         {
-            std::string a = g.save ? "Partie sauvegardée" : "Nouvelle partie";
+            std::string a = g.save ? "Saved game" : "New game";
             std::string b = g.kind;
             SDL_Point as = tx.size(fSmall, a), bs = tx.size(fSmall, b);
             int ph = px(46), padx = px(22), sp = px(16);
@@ -1228,10 +1228,10 @@ static int nxPickGame(const char *argv0, char **names, size_t count)
         /* Button hints, centred at the bottom */
         {
             struct Hint { const char *key, *label; SDL_Color c; };
-            const Hint hs[] = {{"A", "Jouer", {58, 170, 110, 255}},
-                            {"Y", "Changer l'image", {214, 160, 48, 255}},
-                            {"L", "R  : 5 jeux", {90, 96, 130, 255}},
-                            {"+", "Quitter", {90, 96, 130, 255}}};
+            const Hint hs[] = {{"A", "Play", {58, 170, 110, 255}},
+                            {"Y", "Change image", {214, 160, 48, 255}},
+                            {"L", "R  : 5 games", {90, 96, 130, 255}},
+                            {"+", "Quit", {90, 96, 130, 255}}};
             int total = 0, sp = px(54);
             for (const Hint &h : hs)
                 total += dotD + px(16) + tx.size(fSmall, h.label).x + sp;

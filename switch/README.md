@@ -9,8 +9,6 @@ compiler, through kaiHEN's JIT support), OpenGL ES rendering, and a game list ma
 > **Status: beta.** Many games are playable, others are untested. See [GAMES.md](GAMES.md),
 > and please report what you find (see [Reporting a bug](#reporting-a-bug)).
 
-The app's own screens (game list, − menu) are in French for now; games keep their own language.
-
 This project is not affiliated with mkxp-z's authors, Nintendo, Game Freak, The Pokémon Company, Enterbrain or
 Gotcha Gotcha Games. **No game is included or downloadable here: you bring your own copies, downloaded from their
 creators.**

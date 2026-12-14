@@ -185,7 +185,7 @@ static Uint32 nx2KeyUp(Uint32, void *sc)
     return 0;
 }
 
-/* Key menu, "Retour au menu des jeux": the NRO starts again on the game
+/* Key menu, "Back to the game list": the NRO starts again on the game
  * list once this one has quit (SDL_QUIT, as the HOME menu's close). */
 static VALUE nx2BackToMenu(VALUE)
 {
