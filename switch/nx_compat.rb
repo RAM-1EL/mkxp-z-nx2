@@ -143,6 +143,8 @@ module NXCompat
     ["Object", :update_passable_tiles] => ->(mod) { fix_passable_tiles(mod) },
     ["Object", :get_raw_keystates] => ->(mod) { fix_raw_keystates(mod) },
     ["Object", :pbValidateVersion] => ->(mod) { fix_old_poke_updater(mod) },
+    ["Object", :openUrlInBrowser] => ->(mod) { fix_open_url(mod) },
+    ["Interpreter", :execute_script] => ->(mod) { fix_link_then_quit(mod) },
     ["Object", :common_keystate] => ->(mod) { fix_mouse_keystate(mod) },
     ["Bitmap", :export_png] => ->(mod) { fix_bitmap_export(mod) },
     ["Bitmap", :getData] => ->(mod) { fix_rgss_pixels(mod) },
@@ -583,6 +585,38 @@ module NXCompat
   def self.fix_old_poke_updater(mod)
     mod.send(:define_method, :pbValidateVersion) { |*| nil }
     mod.send(:private, :pbValidateVersion)
+  end
+
+  # Infinite Fusion's openUrlInBrowser: no browser here, the link is shown.
+  def self.fix_open_url(mod)
+    mod.send(:define_method, :openUrlInBrowser) do |url = ""|
+      NXCompat.log("openUrlInBrowser(#{url.inspect}): no web browser, link shown")
+      pbMessage("Web links can't be opened on the Switch. The link is:\n#{url}")
+      nil
+    end
+    mod.send(:private, :openUrlInBrowser)
+  end
+
+  # Infinite Fusion's first question (where was the game downloaded from?):
+  # "website" and "other" show a warning about fake sites, then an event
+  # script opens the game's Discord in the browser and quits ($scene = nil).
+  # Here that looked like a crash to the homebrew menu. The warning and the
+  # link are kept, then the event ends as it does after the other answers,
+  # and the game goes on (without that end, the warning loops forever).
+  def self.link_then_quit?(script)
+    script.is_a?(String) && script.match?(/^\s*\$scene\s*=\s*nil\s*$/) &&
+      script.match?(/openUrlInBrowser|^\s*#\s*Quit game/i)
+  end
+
+  def self.fix_link_then_quit(mod)
+    orig = mod.instance_method(:execute_script)
+    mod.send(:define_method, :execute_script) do |script|
+      next orig.bind_call(self, script) unless NXCompat.link_then_quit?(script)
+      NXCompat.log("event script opens a link then quits the game: the game goes on")
+      r = orig.bind_call(self, script.gsub(/^\s*\$scene\s*=\s*nil\s*$/, ""))
+      command_end
+      r
+    end
   end
 
   def self.fix_xor(mod)
