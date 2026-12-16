@@ -421,8 +421,20 @@ module NXCompat
   # time...) never ended (Radiant Topaz: battle music over the overworld,
   # the intro's 0.4 s flash waiting forever). delta_s means seconds: it
   # returns Graphics.delta as it is.
+  #
+  # The same games wait 0.5 s after an error message with System.delta, also
+  # in microseconds then: `until (System.delta - t) >= 500000` lasted 5.8
+  # days here, a freeze after any error the game survives (Infinite Fusion,
+  # Tectonic, Radiant Topaz). For them System.delta is in microseconds again;
+  # System.uptime (new in 2.4) stays in seconds.
   def self.fix_delta_s(mod)
+    real = ::Graphics.delta.to_f
+    micro = real > 0 && mod.delta_s.to_f < real / 1000
     mod.define_singleton_method(:delta_s) { ::Graphics.delta.to_f }
+    return unless micro && ::System.respond_to?(:delta)
+    seconds = ::System.method(:delta)
+    ::System.define_singleton_method(:delta) { (seconds.call * 1_000_000).to_i }
+    log("System.delta in microseconds (game made for mkxp-z 2.3 or older)")
   end
 
   # Pokemon Reborn writes its battle log (AI scoring, ~20 lines per enemy
