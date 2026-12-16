@@ -63,7 +63,8 @@ mkxp-z NX2 stands on the work of many people. Thank you all.
 - The [mkxp-z Switch port](https://github.com/GQster/mkxp-zSwitchPort) by GQster and its forks by
   [eonlynx](https://github.com/eonlynx/mkxp-z-nx) and
   [C0D-3](https://github.com/C0D-3/Switch-and-Switch2-InfiniteFusion-InfiniteFusion2): ideas for the loading screen,
-  gentler garbage collection and touch in the game list.
+  gentler garbage collection and touch in the game list. C0D-3 also helped with the Infinite Fusion fixes of v0.2.2
+  (download question, time counted in the wrong unit).
 
 **Libraries in the app** (each under its own license)
 SDL2, SDL2_image and SDL2_ttf (Sam Lantinga and the SDL team), [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB),

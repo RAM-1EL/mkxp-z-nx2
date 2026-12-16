@@ -11,7 +11,7 @@ NAND_GUARD	?=	$(abspath $(CURDIR)/../tools/nand-guard.sh)
 
 APP_TITLE	:=	mkxp-z NX2
 APP_AUTHOR	:=	RAMIEL
-APP_VERSION	:=	0.2.1
+APP_VERSION	:=	0.2.2
 
 MKXP_BUILD	?=	$(TOPDIR)/../../build-switch2-native
 # Ruby + YJIT built by switch/ruby-nx (build-ruby.sh, then install-prefix.sh)

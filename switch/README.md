@@ -180,4 +180,5 @@ mkxp-z's libretro core (Ruby as WebAssembly), slower and kept for reference.
   OpenAL Soft, libsndfile, FreeType, HarfBuzz, pixman and the other libraries mkxp-z uses, under their own licenses.
 - **[mkxp-z for Switch](https://github.com/GQster/mkxp-zSwitchPort)** by GQster and its forks (eonlynx's mkxp-z-nx,
   C0D-3's Infinite Fusion port): ideas for the loading screen, gentler garbage collection and touch in the game list.
+  C0D-3 also helped with the Infinite Fusion fixes of v0.2.2 (download question, time counted in the wrong unit).
 - The **Pokémon Essentials** community and the creators of the fangames this port was tested with.
